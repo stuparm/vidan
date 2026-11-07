@@ -23,6 +23,13 @@ const (
 	TypeBaseForcePushed      Type = "pr.base_force_pushed"
 	TypeReviewSubmitted      Type = "review.submitted"
 	TypeReviewDismissed      Type = "review.dismissed"
+
+	// TypeHeadChanged records a push to the pull request's branch.
+	TypeHeadChanged Type = "pr.head_changed"
+	// TypeMergeabilityChanged and TypeCIChanged record state GitHub computes
+	// for the current head. Their Actor is "github".
+	TypeMergeabilityChanged Type = "pr.mergeability_changed"
+	TypeCIChanged           Type = "ci.changed"
 )
 
 // PRDiscovered is the payload of TypePRDiscovered: the pull request as it was
@@ -102,4 +109,46 @@ type ReviewDismissed struct {
 	ReviewID      int64  `json:"review_id"`
 	ReviewAuthor  string `json:"review_author"`
 	PreviousState string `json:"previous_state"`
+}
+
+// HeadChanged is the payload of TypeHeadChanged.
+type HeadChanged struct {
+	Before string `json:"before"` // empty for the first head vidan records
+	After  string `json:"after"`
+	Forced bool   `json:"forced"`
+	// Activity is GitHub's kind of change: push, force_push, pr_merge (a pull
+	// request was merged into this branch) or branch_creation. Empty when
+	// TimeSource is observed.
+	Activity string `json:"activity,omitempty"`
+	// TimeSource tells how the event's time was obtained: "activity" is when
+	// GitHub received the push; "observed" is when vidan first saw the new
+	// head, because GitHub did not show the push.
+	TimeSource string `json:"time_source"`
+}
+
+// Time sources of HeadChanged.
+const (
+	TimeSourceActivity = "activity"
+	TimeSourceObserved = "observed"
+)
+
+// MergeabilityChanged is the payload of TypeMergeabilityChanged.
+type MergeabilityChanged struct {
+	HeadSHA   string `json:"head_sha"`
+	Mergeable string `json:"mergeable"` // MERGEABLE, CONFLICTING, or UNKNOWN while GitHub computes it
+	// MergeCommitSHA is the commit GitHub created to test the merge of the
+	// head into the base: what tests should run on. Empty unless mergeable.
+	MergeCommitSHA string `json:"merge_commit_sha,omitempty"`
+}
+
+// CIChanged is the payload of TypeCIChanged.
+type CIChanged struct {
+	HeadSHA string `json:"head_sha"`
+	// State is GitHub's combined state of all checks and statuses on the
+	// head: SUCCESS, FAILURE, ERROR, PENDING or EXPECTED, or "none" when the
+	// head has no checks at all.
+	State string `json:"state"`
+	// Counts of check runs and commit statuses by state, zeros left out.
+	CheckRuns      map[string]int `json:"check_runs,omitempty"`
+	StatusContexts map[string]int `json:"status_contexts,omitempty"`
 }

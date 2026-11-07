@@ -28,6 +28,20 @@ type fakeGitHub struct {
 	timelines     map[string]github.Timeline // by node id; missing means an empty open timeline
 	timelineErr   error
 	timelineCalls [][]github.TimelineRequest
+
+	pushes      map[string][]github.Push // by "owner/name:branch", newest first
+	pushesErr   error
+	pushesCalls int
+
+	now time.Time // GitHub's clock; githubNow when zero
+}
+
+func (f *fakeGitHub) BranchPushes(_ context.Context, repo, branch string) ([]github.Push, error) {
+	f.pushesCalls++
+	if f.pushesErr != nil {
+		return nil, f.pushesErr
+	}
+	return f.pushes[repo+":"+branch], nil
 }
 
 func (f *fakeGitHub) Timelines(_ context.Context, reqs []github.TimelineRequest) ([]github.Timeline, github.RateLimit, error) {
@@ -70,7 +84,12 @@ func (f *fakeGitHub) PullRequest(_ context.Context, repo string, number int) (gi
 	}, nil
 }
 
-func (f *fakeGitHub) Now() time.Time { return githubNow }
+func (f *fakeGitHub) Now() time.Time {
+	if f.now.IsZero() {
+		return githubNow
+	}
+	return f.now
+}
 
 func nodeID(repo string, number int) string { return fmt.Sprintf("PR_%s_%d", repo, number) }
 

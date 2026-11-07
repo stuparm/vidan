@@ -17,14 +17,49 @@ as events, until the pull request is merged, closed or deleted.
 | `pr.closed`, `pr.reopened` | closed or reopened | `state_reason` for closed |
 | `pr.base_changed` | the base branch was changed | `from`, `to`, `automatic` (GitHub retargeted it after the old base was deleted) |
 | `pr.base_force_pushed` | the base branch was rewritten | `ref`, `before`, `after` |
+| `pr.head_changed` | the pull request's branch got a new head | `before`, `after`, `forced`, `activity` (push, force_push, pr_merge, branch_creation), `time_source` |
+| `pr.mergeability_changed` | GitHub's merge check of the head changed | `head_sha`, `mergeable` (MERGEABLE, CONFLICTING, UNKNOWN while computing), `merge_commit_sha` (GitHub's test merge, what tests should run on) |
+| `ci.changed` | the combined state of the head's checks changed | `head_sha`, `state` (SUCCESS, FAILURE, ERROR, PENDING, EXPECTED, or `none` without checks), counts by state |
 
 Each event's dedup key is GitHub's node ID of the timeline item or review, so
 reading the same item twice records it once. `occurred_at` is GitHub's
 timestamp of the item; for a review, the moment it was submitted.
 
-Commits and pushes to the pull request's own branch are not read from the
-timeline. Pushes will come from the repository activity API, the only source
-that also gives the time of a normal (not forced) push.
+## The head, its mergeability and its checks
+
+- **Pushes come from the repository activity API**, the only GitHub source
+  with the time of a normal (not forced) push; the timeline has only forced
+  pushes, and commit dates are set by the committer's machine. The same
+  GraphQL query that reads the timeline also reads the current head, so the
+  activity API is asked only when the head changed: once per pull request when
+  it is first tracked, then once each time the head is seen to have changed,
+  which may cover several pushes.
+- **Pushes are followed by their commits, not by time.** From the current head,
+  vidan follows each push's `before` commit back to the head it recorded last,
+  so several pushes between two reads are recorded one by one, and pushes of an
+  older pull request on a reused branch name are not mixed in. When a pull
+  request is first tracked, its pushes are recorded back to the head it was
+  opened with.
+- **A head waits for its push.** GitHub can show a new head a few seconds
+  before the activity API shows the push. vidan then records nothing for that
+  head, and none of its checks, until the push appears. If it has not appeared
+  after five minutes, or the head's repository cannot be read (a deleted or
+  inaccessible fork), the change is recorded with the time vidan first saw the
+  head, and `time_source: observed` says so.
+- **Mergeability and checks** come from the same query, at no extra cost, and
+  are recorded when they change for the current head, with the time vidan read
+  them and `github` as the actor. A state that comes back (checks re-run:
+  PENDING, SUCCESS, PENDING) is recorded every time: these events are keyed by
+  a per-pull-request change counter that is written in the same transaction.
+  Checks of a commit other than the head (a read in the middle of a push) are
+  skipped until the next read. Neither is recorded once a pull request is
+  merged or closed.
+- **`UNKNOWN` mergeability can last.** It usually resolves within seconds, but
+  GitHub can leave a pull request `UNKNOWN` for days, even when asked again
+  through the REST API. Anything that waits for a test merge must give up
+  after a while.
+- Within one read, events are written in the order they happened on GitHub,
+  since the journal's order is the order in which they are applied.
 
 ## How it reads
 

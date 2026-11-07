@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"time"
 
@@ -23,6 +24,10 @@ const trackPrefix = "track/"
 // covers items GitHub makes visible slightly out of order.
 const trackOverlap = 2 * time.Minute
 
+// headWait is how long a new head may wait for its push to appear in the
+// activity API before vidan records it with the time it saw the head.
+const headWait = 5 * time.Minute
+
 // tracking is the cursor value of a tracked pull request.
 type tracking struct {
 	Repo   string    `json:"repo"`
@@ -30,6 +35,30 @@ type tracking struct {
 	NodeID string    `json:"node_id"`
 	Open   bool      `json:"open"`
 	Since  time.Time `json:"since,omitzero"` // read the timeline from here; zero reads all of it
+
+	// The last state recorded, to derive what changed.
+	Head string `json:"head,omitempty"`
+	// HeadPending is when vidan first saw a head whose push the activity API
+	// did not show yet.
+	HeadPending time.Time    `json:"head_pending,omitzero"`
+	Merge       mergeability `json:"merge,omitzero"`
+	CI          ciState      `json:"ci,omitzero"`
+	// Changes counts the events derived from snapshots. It is part of their
+	// dedup keys, so a state that returns (PENDING, SUCCESS, PENDING again)
+	// is recorded each time; it advances in the same transaction as the
+	// events, so a retried write derives the same keys.
+	Changes int `json:"changes,omitempty"`
+}
+
+type mergeability struct {
+	Head      string `json:"head,omitempty"`
+	Mergeable string `json:"mergeable,omitempty"`
+	Commit    string `json:"commit,omitempty"`
+}
+
+type ciState struct {
+	Head  string `json:"head,omitempty"`
+	State string `json:"state,omitempty"`
 }
 
 func trackKey(s event.Subject) string { return trackPrefix + s.Repo + "#" + strconv.Itoa(s.PR) }
@@ -129,6 +158,7 @@ func (p *Poller) Track(ctx context.Context) (TrackResult, error) {
 // request is still tracked.
 func (p *Poller) record(ctx context.Context, t tracking, tl github.Timeline) (int, bool, error) {
 	subject := t.subject()
+	now := p.gh.Now()
 	var events []event.Event
 	for _, item := range tl.Items {
 		ev, ok, err := itemEvent(subject, item)
@@ -162,7 +192,30 @@ func (p *Poller) record(ctx context.Context, t tracking, tl github.Timeline) (in
 	if !tl.Found {
 		p.log.Warn("tracked pull request no longer exists", "pr", trackKey(subject))
 	}
+
+	headCurrent := t.Head == tl.HeadSHA
+	if tl.Found && tl.HeadSHA != "" && !headCurrent {
+		pushes, err := p.headChanges(ctx, &t, tl, now)
+		if err != nil {
+			return 0, false, err
+		}
+		events = append(events, pushes...)
+		headCurrent = t.Head == tl.HeadSHA
+	}
+	// State computed for a head is recorded only once the head itself is,
+	// and only while the pull request is open.
+	if headCurrent && tl.Found && tl.State == "OPEN" {
+		snapshot, err := snapshotEvents(&t, tl, now)
+		if err != nil {
+			return 0, false, err
+		}
+		events = append(events, snapshot...)
+	}
 	t.Open = tl.Found && tl.State == "OPEN"
+
+	// The journal's seq is the order in which the state machine applies
+	// events, so it follows the time things happened on GitHub.
+	sort.SliceStable(events, func(i, j int) bool { return events[i].OccurredAt.Before(events[j].OccurredAt) })
 
 	c, err := t.cursor()
 	if err != nil {

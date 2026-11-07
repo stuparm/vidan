@@ -19,6 +19,7 @@ type GitHub interface {
 	SearchPullRequests(ctx context.Context, query string) (github.SearchResult, error)
 	PullRequest(ctx context.Context, repo string, number int) (github.PullRequest, error)
 	Timelines(ctx context.Context, reqs []github.TimelineRequest) ([]github.Timeline, github.RateLimit, error)
+	BranchPushes(ctx context.Context, repo, branch string) ([]github.Push, error)
 	Now() time.Time
 }
 

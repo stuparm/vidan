@@ -37,9 +37,20 @@ type TimelineRequest struct {
 
 // Timeline is what tracking reads about one pull request.
 type Timeline struct {
-	NodeID  string
-	Found   bool   // false when GitHub no longer resolves the pull request
-	State   string // OPEN, CLOSED or MERGED
+	NodeID    string
+	Found     bool   // false when GitHub no longer resolves the pull request
+	State     string // OPEN, CLOSED or MERGED
+	CreatedAt time.Time
+
+	HeadSHA  string
+	HeadRef  string // the head branch's name
+	HeadRepo string // "owner/name" of the head branch; empty when a fork was deleted
+	// Mergeable is MERGEABLE, CONFLICTING, or UNKNOWN while GitHub computes
+	// it. MergeCommitSHA is GitHub's test merge of the head into the base.
+	Mergeable      string
+	MergeCommitSHA string
+	CI             *CIStatus // nil when the pull request has no commits
+
 	Items   []TimelineItem
 	HasMore bool // more items follow the last of Items
 	// Reviews are the latest 50 submitted reviews. They are read apart from
@@ -110,6 +121,14 @@ type Review struct {
 	Commit      *Commit   `json:"commit"`
 }
 
+// CIStatus is the combined state of the checks on a commit.
+type CIStatus struct {
+	CommitSHA string
+	State     string // SUCCESS, FAILURE, ERROR, PENDING or EXPECTED; empty when there are no checks
+	// Counts by state, zeros left out.
+	CheckRuns, StatusContexts map[string]int
+}
+
 // RateLimit is GitHub's GraphQL budget after a query.
 type RateLimit struct {
 	Cost      int       `json:"cost"`
@@ -140,6 +159,11 @@ fragment reviewer on RequestedReviewer {
   ... on Team { slug organization { login } }
 }
 fragment review on PullRequestReview { id databaseId state submittedAt author { login } commit { oid } }
+fragment snapshot on PullRequest {
+  state createdAt headRefOid headRefName headRepository { nameWithOwner } mergeable potentialMergeCommit { oid }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 0) {
+    checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }
+}
 `
 
 // Head changes (pushes and force-pushes) are not read here: they come from
@@ -158,7 +182,7 @@ func timelineQuery(n int) string {
 	}
 	b.WriteString(") {\n  rateLimit { cost remaining resetAt }\n")
 	for i := range n {
-		fmt.Fprintf(&b, "  pr%[1]d: node(id: $id%[1]d) { ... on PullRequest { state "+
+		fmt.Fprintf(&b, "  pr%[1]d: node(id: $id%[1]d) { ... on PullRequest { ...snapshot "+
 			"timelineItems(since: $since%[1]d, first: 100, itemTypes: [%[2]s]) { pageInfo { hasNextPage } nodes { ...item } } "+
 			"reviews(last: 50, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { nodes { ...review } } } }\n",
 			i, timelineItemTypes)
@@ -210,7 +234,29 @@ func (c *Client) Timelines(ctx context.Context, reqs []TimelineRequest) ([]Timel
 			continue
 		}
 		var pr struct {
-			State         string `json:"state"`
+			State          string    `json:"state"`
+			CreatedAt      time.Time `json:"createdAt"`
+			HeadRefOid     string    `json:"headRefOid"`
+			HeadRefName    string    `json:"headRefName"`
+			HeadRepository *struct {
+				NameWithOwner string `json:"nameWithOwner"`
+			} `json:"headRepository"`
+			Mergeable            string  `json:"mergeable"`
+			PotentialMergeCommit *Commit `json:"potentialMergeCommit"`
+			Commits              struct {
+				Nodes []struct {
+					Commit struct {
+						OID               string `json:"oid"`
+						StatusCheckRollup *struct {
+							State    string `json:"state"`
+							Contexts struct {
+								CheckRunCountsByState      []stateCount `json:"checkRunCountsByState"`
+								StatusContextCountsByState []stateCount `json:"statusContextCountsByState"`
+							} `json:"contexts"`
+						} `json:"statusCheckRollup"`
+					} `json:"commit"`
+				} `json:"nodes"`
+			} `json:"commits"`
 			TimelineItems struct {
 				PageInfo struct {
 					HasNextPage bool `json:"hasNextPage"`
@@ -226,12 +272,50 @@ func (c *Client) Timelines(ctx context.Context, reqs []TimelineRequest) ([]Timel
 		}
 		tl.Found = pr.State != "" // a node of another type decodes to no state
 		tl.State = pr.State
+		tl.CreatedAt = pr.CreatedAt
+		tl.HeadSHA, tl.HeadRef = pr.HeadRefOid, pr.HeadRefName
+		if pr.HeadRepository != nil {
+			tl.HeadRepo = pr.HeadRepository.NameWithOwner
+		}
+		tl.Mergeable = pr.Mergeable
+		if pr.PotentialMergeCommit != nil {
+			tl.MergeCommitSHA = pr.PotentialMergeCommit.OID
+		}
+		if n := len(pr.Commits.Nodes); n > 0 {
+			c := pr.Commits.Nodes[n-1].Commit
+			tl.CI = &CIStatus{CommitSHA: c.OID}
+			if r := c.StatusCheckRollup; r != nil {
+				tl.CI.State = r.State
+				tl.CI.CheckRuns = nonZero(r.Contexts.CheckRunCountsByState)
+				tl.CI.StatusContexts = nonZero(r.Contexts.StatusContextCountsByState)
+			}
+		}
 		tl.Items = pr.TimelineItems.Nodes
 		tl.HasMore = pr.TimelineItems.PageInfo.HasNextPage
 		tl.Reviews = pr.Reviews.Nodes
 		timelines[i] = tl
 	}
 	return timelines, limit, nil
+}
+
+type stateCount struct {
+	State string `json:"state"`
+	Count int    `json:"count"`
+}
+
+// nonZero turns GitHub's per-state counts, which list every state, into a map
+// of the states that occur.
+func nonZero(counts []stateCount) map[string]int {
+	var m map[string]int
+	for _, c := range counts {
+		if c.Count > 0 {
+			if m == nil {
+				m = make(map[string]int)
+			}
+			m[c.State] = c.Count
+		}
+	}
+	return m
 }
 
 // graphQLData is a GraphQL response's data, by top-level field, and the

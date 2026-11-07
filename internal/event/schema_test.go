@@ -7,6 +7,7 @@ func TestSchemaVersion(t *testing.T) {
 		TypePRDiscovered, TypeReviewRequested, TypeReviewRequestRemoved, TypeConvertedToDraft,
 		TypeReadyForReview, TypeMerged, TypeClosed, TypeReopened, TypeBaseChanged,
 		TypeBaseForcePushed, TypeReviewSubmitted, TypeReviewDismissed,
+		TypeHeadChanged, TypeMergeabilityChanged, TypeCIChanged,
 	}
 	for _, typ := range known {
 		if SchemaVersion(typ) < 1 {

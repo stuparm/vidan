@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -38,7 +39,12 @@ func TestTimelines(t *testing.T) {
 	var vars map[string]any
 	c := graphQLServer(t, http.StatusOK, `{"data": {
 		"rateLimit": {"cost": 1, "remaining": 4990, "resetAt": "2026-11-07T13:00:00Z"},
-		"pr0": {"state": "OPEN",
+		"pr0": {"state": "OPEN", "createdAt": "2026-11-07T08:00:00Z",
+			"headRefOid": "h2", "headRefName": "feature/cache", "headRepository": {"nameWithOwner": "alice/api"},
+			"mergeable": "MERGEABLE", "potentialMergeCommit": {"oid": "m2"},
+			"commits": {"nodes": [{"commit": {"oid": "h2", "statusCheckRollup": {"state": "PENDING", "contexts": {
+				"checkRunCountsByState": [{"state": "IN_PROGRESS", "count": 2}, {"state": "SUCCESS", "count": 3}, {"state": "FAILURE", "count": 0}],
+				"statusContextCountsByState": [{"state": "PENDING", "count": 0}]}}}}]},
 			"timelineItems": {"pageInfo": {"hasNextPage": true}, "nodes": [
 				{"__typename": "ReviewRequestedEvent", "id": "RRE_1", "createdAt": "2026-11-07T10:00:00Z",
 				 "actor": {"login": "alice"}, "requestedReviewer": {"__typename": "Team", "slug": "core", "organization": {"login": "acme"}}},
@@ -89,6 +95,15 @@ func TestTimelines(t *testing.T) {
 	}
 	if r := a.Reviews[0]; r.ID != "PRR_1" || r.Commit.OID != "abc" || !r.SubmittedAt.Equal(time.Date(2026, 11, 7, 10, 30, 0, 0, time.UTC)) {
 		t.Errorf("review = %+v", r)
+	}
+
+	if a.HeadSHA != "h2" || a.HeadRef != "feature/cache" || a.HeadRepo != "alice/api" ||
+		a.Mergeable != "MERGEABLE" || a.MergeCommitSHA != "m2" || !a.CreatedAt.Equal(time.Date(2026, 11, 7, 8, 0, 0, 0, time.UTC)) {
+		t.Errorf("snapshot = %+v", a)
+	}
+	if a.CI == nil || a.CI.CommitSHA != "h2" || a.CI.State != "PENDING" ||
+		fmt.Sprint(a.CI.CheckRuns) != "map[IN_PROGRESS:2 SUCCESS:3]" || a.CI.StatusContexts != nil {
+		t.Errorf("CI = %+v, want counts without zeros", a.CI)
 	}
 
 	if tls[1].Found || tls[1].NodeID != "PR_gone" {
