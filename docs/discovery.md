@@ -63,5 +63,9 @@ payload.
 
 For every event vidan observes on GitHub, `actor` is the GitHub login that
 caused the fact (for `pr.discovered`, the pull request's author) and `agent` is
-`human`. `agent: vidan` is reserved for what vidan itself does under your
-account.
+`human`, also when the login is a bot. `agent: vidan` is reserved for what
+vidan itself does under your account. A deleted account appears as `ghost`, as
+it does on GitHub.
+
+After discovery, vidan follows the pull request's timeline: see
+[tracking](tracking.md).

@@ -18,12 +18,33 @@ import (
 
 var githubNow = time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 
-// fakeGitHub answers searches from a fixed table and counts pull request
-// fetches.
+// fakeGitHub answers searches from a fixed table, counts pull request
+// fetches, and serves timelines by node id.
 type fakeGitHub struct {
 	results  map[string][]github.SearchItem
 	failures map[string]error // per query
 	pulls    map[string]int   // fetches per "owner/name#number"
+
+	timelines     map[string]github.Timeline // by node id; missing means an empty open timeline
+	timelineErr   error
+	timelineCalls [][]github.TimelineRequest
+}
+
+func (f *fakeGitHub) Timelines(_ context.Context, reqs []github.TimelineRequest) ([]github.Timeline, github.RateLimit, error) {
+	f.timelineCalls = append(f.timelineCalls, reqs)
+	if f.timelineErr != nil {
+		return nil, github.RateLimit{}, f.timelineErr
+	}
+	out := make([]github.Timeline, len(reqs))
+	for i, r := range reqs {
+		tl, ok := f.timelines[r.NodeID]
+		if !ok {
+			tl = github.Timeline{Found: true, State: "OPEN"}
+		}
+		tl.NodeID = r.NodeID
+		out[i] = tl
+	}
+	return out, github.RateLimit{Cost: 1, Remaining: 4999}, nil
 }
 
 func (f *fakeGitHub) SearchPullRequests(_ context.Context, query string) (github.SearchResult, error) {
@@ -37,7 +58,7 @@ func (f *fakeGitHub) SearchPullRequests(_ context.Context, query string) (github
 func (f *fakeGitHub) PullRequest(_ context.Context, repo string, number int) (github.PullRequest, error) {
 	f.pulls[fmt.Sprintf("%s#%d", repo, number)]++
 	return github.PullRequest{
-		NodeID:    fmt.Sprintf("PR_%s_%d", repo, number),
+		NodeID:    nodeID(repo, number),
 		Number:    number,
 		Title:     "Add cache",
 		State:     "open",
@@ -51,8 +72,10 @@ func (f *fakeGitHub) PullRequest(_ context.Context, repo string, number int) (gi
 
 func (f *fakeGitHub) Now() time.Time { return githubNow }
 
+func nodeID(repo string, number int) string { return fmt.Sprintf("PR_%s_%d", repo, number) }
+
 func item(repo string, number int) github.SearchItem {
-	return github.SearchItem{Repo: repo, Number: number}
+	return github.SearchItem{NodeID: nodeID(repo, number), Repo: repo, Number: number, State: "open"}
 }
 
 func newPoller(t *testing.T, gh *fakeGitHub, queries ...string) (*Poller, *journal.Journal) {
@@ -123,7 +146,7 @@ func TestDiscoveredEvent(t *testing.T) {
 		t.Fatalf("journal has %d events, want 1", len(evs))
 	}
 	e := evs[0]
-	if e.Type != event.TypePRDiscovered || e.SchemaVersion != event.PRDiscoveredSchemaVersion {
+	if e.Type != event.TypePRDiscovered || e.SchemaVersion != event.SchemaVersion(event.TypePRDiscovered) {
 		t.Errorf("type = %s v%d", e.Type, e.SchemaVersion)
 	}
 	if e.Subject != (event.Subject{Repo: "acme/api", PR: 7}) {

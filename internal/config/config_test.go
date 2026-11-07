@@ -24,6 +24,7 @@ github:
     - "is:pr is:open user-review-requested:@me"
     - "is:pr is:open team-review-requested:acme/core"
   discover_every: 2m30s
+  track_every: 45s
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -34,6 +35,9 @@ github:
 	if c.GitHub.DiscoverEvery != 150*time.Second {
 		t.Errorf("discover_every = %s, want 2m30s", c.GitHub.DiscoverEvery)
 	}
+	if c.GitHub.TrackEvery != 45*time.Second {
+		t.Errorf("track_every = %s, want 45s", c.GitHub.TrackEvery)
+	}
 }
 
 func TestLoadDefaults(t *testing.T) {
@@ -41,8 +45,8 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.GitHub.DiscoverEvery != 5*time.Minute {
-		t.Errorf("default discover_every = %s, want 5m", c.GitHub.DiscoverEvery)
+	if c.GitHub.DiscoverEvery != 5*time.Minute || c.GitHub.TrackEvery != time.Minute {
+		t.Errorf("defaults = %s / %s, want 5m / 1m", c.GitHub.DiscoverEvery, c.GitHub.TrackEvery)
 	}
 }
 
@@ -55,6 +59,7 @@ func TestLoadErrors(t *testing.T) {
 		{"empty file", "", "lists no queries"},
 		{"blank query", "github:\n  discover: [\"q\", \"  \"]\n", "discover[1] is empty"},
 		{"too often", "github:\n  discover: [\"q\"]\n  discover_every: 30s\n", "below 1m0s"},
+		{"tracking too often", "github:\n  discover: [\"q\"]\n  track_every: 10s\n", "track_every 10s is below 30s"},
 		{"not a duration", "github:\n  discover: [\"q\"]\n  discover_every: often\n", "often"},
 	}
 	for _, tt := range tests {

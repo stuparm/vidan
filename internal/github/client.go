@@ -4,6 +4,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,7 @@ type SearchItem struct {
 	Number int
 	Repo   string // "owner/name"
 	Title  string
+	State  string // open or closed
 }
 
 // SearchPullRequests runs a search query and returns up to 100 pull requests,
@@ -71,6 +73,7 @@ func (c *Client) SearchPullRequests(ctx context.Context, query string) (SearchRe
 			NodeID        string          `json:"node_id"`
 			Number        int             `json:"number"`
 			Title         string          `json:"title"`
+			State         string          `json:"state"`
 			RepositoryURL string          `json:"repository_url"`
 			PullRequest   json.RawMessage `json:"pull_request"` // present only for pull requests
 		} `json:"items"`
@@ -89,7 +92,7 @@ func (c *Client) SearchPullRequests(ctx context.Context, query string) (SearchRe
 		if err != nil {
 			return SearchResult{}, err
 		}
-		res.Items = append(res.Items, SearchItem{NodeID: it.NodeID, Number: it.Number, Repo: repo, Title: it.Title})
+		res.Items = append(res.Items, SearchItem{NodeID: it.NodeID, Number: it.Number, Repo: repo, Title: it.Title, State: it.State})
 	}
 	return res, nil
 }
@@ -144,37 +147,54 @@ func (c *Client) PullRequest(ctx context.Context, repo string, number int) (Pull
 }
 
 func (c *Client) get(ctx context.Context, path string, params url.Values, out any) error {
+	body, err := c.do(ctx, http.MethodGet, path, params, nil)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return fmt.Errorf("github: GET %s: decode: %w", path, err)
+	}
+	return nil
+}
+
+// do sends a request and returns the body of a 200 response. Any other status
+// becomes a RateLimitError or an APIError.
+func (c *Client) do(ctx context.Context, method, path string, params url.Values, reqBody []byte) ([]byte, error) {
 	target := c.baseURL + path
 	if len(params) > 0 {
 		target += "?" + params.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	var bodyReader io.Reader
+	if reqBody != nil {
+		bodyReader = bytes.NewReader(reqBody)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, bodyReader)
 	if err != nil {
-		return fmt.Errorf("github: GET %s: %w", path, err)
+		return nil, fmt.Errorf("github: %s %s: %w", method, path, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", c.userAgent)
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("github: GET %s: %w", path, err)
+		return nil, fmt.Errorf("github: %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 	c.clock.observe(resp.Header)
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {
-		return fmt.Errorf("github: GET %s: read body: %w", path, err)
+		return nil, fmt.Errorf("github: %s %s: read body: %w", method, path, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("github: GET %s: %w", path, responseError(resp, body, c.clock.now()))
+		return nil, fmt.Errorf("github: %s %s: %w", method, path, responseError(resp, body, c.clock.now()))
 	}
-	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("github: GET %s: decode: %w", path, err)
-	}
-	return nil
+	return body, nil
 }
 
 // RateLimitError means GitHub refused a request because a rate limit was hit.

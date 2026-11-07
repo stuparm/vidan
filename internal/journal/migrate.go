@@ -12,7 +12,7 @@ import (
 )
 
 //go:embed migrations/*.sql
-var migrations embed.FS
+var migrationFiles embed.FS
 
 // migrate applies, in file-name order, every migration not yet recorded in
 // schema_migrations. A migration file is named NNNN_description.sql, where NNNN
@@ -21,7 +21,7 @@ var migrations embed.FS
 // When nothing is pending, migrate only reads, so opening the journal next to
 // a running daemon does not take the write lock.
 func migrate(ctx context.Context, db *sql.DB, now time.Time) error {
-	files, err := fs.ReadDir(migrations, "migrations")
+	files, err := fs.ReadDir(migrationFiles, "migrations")
 	if err != nil {
 		return fmt.Errorf("journal: list migrations: %w", err)
 	}
@@ -117,7 +117,7 @@ func applyMigration(ctx context.Context, db *sql.DB, name string, version int, n
 		return nil
 	}
 
-	script, err := migrations.ReadFile("migrations/" + name)
+	script, err := migrationFiles.ReadFile("migrations/" + name)
 	if err != nil {
 		return fmt.Errorf("journal: migration %s: %w", name, err)
 	}

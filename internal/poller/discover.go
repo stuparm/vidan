@@ -18,6 +18,7 @@ import (
 type GitHub interface {
 	SearchPullRequests(ctx context.Context, query string) (github.SearchResult, error)
 	PullRequest(ctx context.Context, repo string, number int) (github.PullRequest, error)
+	Timelines(ctx context.Context, reqs []github.TimelineRequest) ([]github.Timeline, github.RateLimit, error)
 	Now() time.Time
 }
 
@@ -42,9 +43,9 @@ type DiscoverResult struct {
 }
 
 // Discover runs every query once and records a pr.discovered event for each
-// pull request not seen before. A failing query does not stop the others, but
-// a rate limit stops the pass: the returned error then tells how long to wait
-// (see github.RateLimitWait).
+// pull request not seen before, which also starts tracking it. A failing query
+// does not stop the others, but a rate limit stops the pass: the returned
+// error then tells how long to wait (see github.RateLimitWait).
 func (p *Poller) Discover(ctx context.Context) (DiscoverResult, error) {
 	var (
 		res  DiscoverResult
@@ -73,7 +74,7 @@ func (p *Poller) Discover(ctx context.Context) (DiscoverResult, error) {
 			seen[subject] = true
 			res.Found++
 
-			isNew, err := p.discover(ctx, subject, query)
+			isNew, err := p.discover(ctx, subject, item, query)
 			if err != nil {
 				errs = append(errs, err)
 				if _, limited := github.RateLimitWait(err); limited {
@@ -92,11 +93,14 @@ func (p *Poller) Discover(ctx context.Context) (DiscoverResult, error) {
 // discover records the pull request unless it was discovered before, and
 // reports whether it recorded it. The journal is checked first, so a known
 // pull request costs no request to GitHub.
-func (p *Poller) discover(ctx context.Context, subject event.Subject, query string) (bool, error) {
+func (p *Poller) discover(ctx context.Context, subject event.Subject, item github.SearchItem, query string) (bool, error) {
 	key := event.DerivedKey(event.TypePRDiscovered, subject)
 	known, err := p.journal.Has(ctx, key)
-	if err != nil || known {
+	if err != nil {
 		return false, err
+	}
+	if known {
+		return false, p.retrack(ctx, subject, item)
 	}
 
 	pr, err := p.gh.PullRequest(ctx, subject.Repo, subject.PR)
@@ -125,19 +129,52 @@ func (p *Poller) discover(ctx context.Context, subject event.Subject, query stri
 		return false, fmt.Errorf("%s#%d: %w", subject.Repo, subject.PR, err)
 	}
 
-	inserted, err := p.journal.Append(ctx, event.Event{
-		DedupKey:      key,
-		Type:          event.TypePRDiscovered,
-		SchemaVersion: event.PRDiscoveredSchemaVersion,
-		OccurredAt:    p.gh.Now(),
-		Subject:       subject,
-		Source:        event.SourceGitHub,
-		Actor:         pr.User.Login,
-		Agent:         event.AgentHuman,
-		Data:          data,
+	track, err := tracking{Repo: subject.Repo, PR: subject.PR, NodeID: pr.NodeID, Open: pr.State == "open"}.cursor()
+	if err != nil {
+		return false, err
+	}
+	inserted, err := p.journal.Write(ctx, journal.Batch{
+		Events:  []event.Event{githubEvent(event.TypePRDiscovered, key, p.gh.Now(), subject, pr.User.Login, data)},
+		Cursors: []journal.Cursor{track},
 	})
 	if err != nil {
 		return false, err
 	}
 	return len(inserted) == 1, nil
+}
+
+// retrack makes sure a known pull request is tracked: one discovered before
+// tracking existed gets a cursor, and one that was closed and is open again
+// resumes from where its timeline was left, so that the reopening is recorded.
+func (p *Poller) retrack(ctx context.Context, subject event.Subject, item github.SearchItem) error {
+	t, tracked, err := p.tracking(ctx, subject)
+	if err != nil {
+		return err
+	}
+	if tracked && (t.Open || item.State != "open") {
+		return nil
+	}
+	t.Repo, t.PR, t.NodeID, t.Open = subject.Repo, subject.PR, item.NodeID, true
+	c, err := t.cursor()
+	if err != nil {
+		return err
+	}
+	_, err = p.journal.Write(ctx, journal.Batch{Cursors: []journal.Cursor{c}})
+	return err
+}
+
+// githubEvent is an event observed on GitHub: see the actor and agent rule in
+// package event.
+func githubEvent(t event.Type, dedupKey string, occurred time.Time, subject event.Subject, actor string, data []byte) event.Event {
+	return event.Event{
+		DedupKey:      dedupKey,
+		Type:          t,
+		SchemaVersion: event.SchemaVersion(t),
+		OccurredAt:    occurred,
+		Subject:       subject,
+		Source:        event.SourceGitHub,
+		Actor:         actor,
+		Agent:         event.AgentHuman,
+		Data:          data,
+	}
 }

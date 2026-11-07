@@ -1,0 +1,17 @@
+package event
+
+// SchemaVersion returns the payload schema version producers write for t. It
+// is 0 for a type this build does not know, which Validate rejects, so a
+// forgotten type fails when it is appended.
+func SchemaVersion(t Type) int {
+	switch t {
+	case TypePRDiscovered,
+		TypeReviewRequested, TypeReviewRequestRemoved,
+		TypeConvertedToDraft, TypeReadyForReview,
+		TypeMerged, TypeClosed, TypeReopened,
+		TypeBaseChanged, TypeBaseForcePushed,
+		TypeReviewSubmitted, TypeReviewDismissed:
+		return 1
+	}
+	return 0
+}

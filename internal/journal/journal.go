@@ -52,21 +52,37 @@ type Journal struct {
 	now     func() time.Time
 	entropy io.Reader // monotonic ULID entropy; not safe for concurrent use, so writer goroutine only
 
-	requests  chan appendRequest
+	requests  chan writeRequest
 	quit      chan struct{}
 	done      chan struct{}
 	closeOnce sync.Once
 }
 
-type appendRequest struct {
+type writeRequest struct {
 	ctx    context.Context
-	events []event.Event
-	result chan appendResult // buffered, so the writer never blocks on an abandoned request
+	batch  Batch
+	result chan writeResult // buffered, so the writer never blocks on an abandoned request
 }
 
-type appendResult struct {
+type writeResult struct {
 	inserted []event.Event
 	err      error
+}
+
+// Cursor is a value a producer keeps next to the journal, such as how far it
+// has read a source. Cursors are not events: rebuilding derived state leaves
+// them alone.
+type Cursor struct {
+	Key   string
+	Value string
+}
+
+// Batch is what one Write commits atomically.
+type Batch struct {
+	Events []event.Event
+	// Cursors are set in the same transaction, so a producer's position can
+	// never disagree with the events it recorded.
+	Cursors []Cursor
 }
 
 // Open opens the journal at path, creating the database and applying pending
@@ -75,7 +91,7 @@ func Open(ctx context.Context, path string, opts ...Option) (*Journal, error) {
 	j := &Journal{
 		now:      time.Now,
 		entropy:  ulid.Monotonic(rand.Reader, 0),
-		requests: make(chan appendRequest),
+		requests: make(chan writeRequest),
 		quit:     make(chan struct{}),
 		done:     make(chan struct{}),
 	}
@@ -135,24 +151,35 @@ func (j *Journal) Close() error {
 	return err
 }
 
-// Append validates the events and appends them in one transaction. An event
-// whose dedup key is already in the journal is skipped, also within the same
-// batch. Append returns the events actually inserted, with Seq, ID and
-// ObservedAt assigned, and OccurredAt defaulted to ObservedAt when unset.
-//
-// If ctx ends after the batch reached the writer, Append returns ctx.Err() but
-// the batch may still commit. Retrying is safe, because duplicates are skipped.
+// Append writes events: see Write.
 func (j *Journal) Append(ctx context.Context, events ...event.Event) ([]event.Event, error) {
-	if len(events) == 0 {
+	return j.Write(ctx, Batch{Events: events})
+}
+
+// Write validates the batch and commits it in one transaction. An event whose
+// dedup key is already in the journal is skipped, also within the same batch.
+// Write returns the events actually inserted, with Seq, ID and ObservedAt
+// assigned, and OccurredAt defaulted to ObservedAt when unset.
+//
+// If ctx ends after the batch reached the writer, Write returns ctx.Err() but
+// the batch may still commit. Retrying is safe, because duplicates are skipped
+// and cursors are simply set again.
+func (j *Journal) Write(ctx context.Context, b Batch) ([]event.Event, error) {
+	if len(b.Events) == 0 && len(b.Cursors) == 0 {
 		return nil, nil
 	}
-	for _, e := range events {
+	for _, e := range b.Events {
 		if err := e.Validate(); err != nil {
 			return nil, err
 		}
 	}
+	for _, c := range b.Cursors {
+		if c.Key == "" {
+			return nil, errors.New("journal: cursor key is empty")
+		}
+	}
 
-	req := appendRequest{ctx: ctx, events: events, result: make(chan appendResult, 1)}
+	req := writeRequest{ctx: ctx, batch: b, result: make(chan writeResult, 1)}
 	select {
 	case j.requests <- req:
 	case <-j.quit:
@@ -180,9 +207,9 @@ func (j *Journal) writeLoop() {
 	}
 }
 
-func (j *Journal) write(req appendRequest) appendResult {
+func (j *Journal) write(req writeRequest) writeResult {
 	if err := req.ctx.Err(); err != nil {
-		return appendResult{err: err}
+		return writeResult{err: err}
 	}
 	// Once started, a batch runs to its end even if the caller gives up, so a
 	// cancelled caller never leaves half a batch behind.
@@ -190,30 +217,37 @@ func (j *Journal) write(req appendRequest) appendResult {
 
 	tx, err := j.writer.BeginTx(ctx, nil)
 	if err != nil {
-		return appendResult{err: fmt.Errorf("journal: begin: %w", err)}
+		return writeResult{err: fmt.Errorf("journal: begin: %w", err)}
 	}
 	defer tx.Rollback() // a no-op after Commit
 
-	inserted := make([]event.Event, 0, len(req.events))
-	for _, e := range req.events {
+	inserted := make([]event.Event, 0, len(req.batch.Events))
+	for _, e := range req.batch.Events {
 		e, ok, err := j.insert(ctx, tx, e)
 		if err != nil {
-			return appendResult{err: err}
+			return writeResult{err: err}
 		}
 		if !ok {
 			continue
 		}
 		if j.applier != nil {
 			if err := j.applier.Apply(ctx, tx, e); err != nil {
-				return appendResult{err: fmt.Errorf("journal: apply %s (seq %d): %w", e.Type, e.Seq, err)}
+				return writeResult{err: fmt.Errorf("journal: apply %s (seq %d): %w", e.Type, e.Seq, err)}
 			}
 		}
 		inserted = append(inserted, e)
 	}
-	if err := tx.Commit(); err != nil {
-		return appendResult{err: fmt.Errorf("journal: commit: %w", err)}
+	const setCursor = `INSERT INTO cursors (key, value, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+	for _, c := range req.batch.Cursors {
+		if _, err := tx.ExecContext(ctx, setCursor, c.Key, c.Value, j.now().UnixNano()); err != nil {
+			return writeResult{err: fmt.Errorf("journal: set cursor %s: %w", c.Key, err)}
+		}
 	}
-	return appendResult{inserted: inserted}
+	if err := tx.Commit(); err != nil {
+		return writeResult{err: fmt.Errorf("journal: commit: %w", err)}
+	}
+	return writeResult{inserted: inserted}
 }
 
 // insert inserts e unless its dedup key is already present, and reports
@@ -263,6 +297,38 @@ func (j *Journal) insert(ctx context.Context, tx *sql.Tx, e event.Event) (event.
 		return e, false, fmt.Errorf("journal: insert %s: %w", e.Type, err)
 	}
 	return e, true, nil
+}
+
+// Cursor returns the value of the cursor key, and whether it is set.
+func (j *Journal) Cursor(ctx context.Context, key string) (string, bool, error) {
+	var value string
+	err := j.reader.QueryRowContext(ctx, `SELECT value FROM cursors WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("journal: cursor %s: %w", key, err)
+	}
+	return value, true, nil
+}
+
+// Cursors returns every cursor whose key starts with prefix, ordered by key.
+func (j *Journal) Cursors(ctx context.Context, prefix string) ([]Cursor, error) {
+	rows, err := j.reader.QueryContext(ctx,
+		`SELECT key, value FROM cursors WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key`, prefix)
+	if err != nil {
+		return nil, fmt.Errorf("journal: cursors %s: %w", prefix, err)
+	}
+	defer rows.Close()
+	var cursors []Cursor
+	for rows.Next() {
+		var c Cursor
+		if err := rows.Scan(&c.Key, &c.Value); err != nil {
+			return nil, fmt.Errorf("journal: cursors %s: %w", prefix, err)
+		}
+		cursors = append(cursors, c)
+	}
+	return cursors, rows.Err()
 }
 
 // Has reports whether an event with the dedup key is in the journal.

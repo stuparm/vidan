@@ -1,0 +1,270 @@
+package poller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/stuparm/vidan/internal/event"
+	"github.com/stuparm/vidan/internal/github"
+	"github.com/stuparm/vidan/internal/journal"
+)
+
+// Tracking state lives in journal cursors, one per pull request, keyed
+// "track/owner/name#number". It is written in the same transaction as the
+// events it led to.
+const trackPrefix = "track/"
+
+// trackOverlap is how far before the newest item already recorded the next
+// read starts. Items read twice are dropped by their dedup keys; the overlap
+// covers items GitHub makes visible slightly out of order.
+const trackOverlap = 2 * time.Minute
+
+// tracking is the cursor value of a tracked pull request.
+type tracking struct {
+	Repo   string    `json:"repo"`
+	PR     int       `json:"pr"`
+	NodeID string    `json:"node_id"`
+	Open   bool      `json:"open"`
+	Since  time.Time `json:"since,omitzero"` // read the timeline from here; zero reads all of it
+}
+
+func trackKey(s event.Subject) string { return trackPrefix + s.Repo + "#" + strconv.Itoa(s.PR) }
+
+func (t tracking) subject() event.Subject { return event.Subject{Repo: t.Repo, PR: t.PR} }
+
+func (t tracking) cursor() (journal.Cursor, error) {
+	value, err := json.Marshal(t)
+	if err != nil {
+		return journal.Cursor{}, fmt.Errorf("tracking %s: %w", trackKey(t.subject()), err)
+	}
+	return journal.Cursor{Key: trackKey(t.subject()), Value: string(value)}, nil
+}
+
+// tracking returns the tracking cursor of a pull request, and whether it has
+// one.
+func (p *Poller) tracking(ctx context.Context, s event.Subject) (tracking, bool, error) {
+	value, ok, err := p.journal.Cursor(ctx, trackKey(s))
+	if err != nil || !ok {
+		return tracking{}, false, err
+	}
+	var t tracking
+	if err := json.Unmarshal([]byte(value), &t); err != nil {
+		return tracking{}, false, fmt.Errorf("tracking %s: %w", trackKey(s), err)
+	}
+	return t, true, nil
+}
+
+// TrackResult summarizes one tracking pass.
+type TrackResult struct {
+	Tracked int // open pull requests read
+	Events  int // events recorded
+	Closed  int // pull requests no longer tracked: merged, closed or gone
+	// GraphQL points spent, and the budget left after the pass.
+	Cost, Remaining int
+}
+
+// Track reads the timelines of all open tracked pull requests, records what is
+// new, and stops tracking the ones that were merged, closed or deleted. Each
+// pull request's events and its advanced cursor are written together. A
+// failing batch does not stop the others, but a rate limit stops the pass.
+func (p *Poller) Track(ctx context.Context) (TrackResult, error) {
+	cursors, err := p.journal.Cursors(ctx, trackPrefix)
+	if err != nil {
+		return TrackResult{}, err
+	}
+	var open []tracking
+	for _, c := range cursors {
+		var t tracking
+		if err := json.Unmarshal([]byte(c.Value), &t); err != nil {
+			return TrackResult{}, fmt.Errorf("tracking %s: %w", c.Key, err)
+		}
+		if t.Open {
+			open = append(open, t)
+		}
+	}
+
+	var (
+		res  TrackResult
+		errs []error
+	)
+	for start := 0; start < len(open); start += github.MaxTimelinesPerQuery {
+		batch := open[start:min(start+github.MaxTimelinesPerQuery, len(open))]
+		reqs := make([]github.TimelineRequest, len(batch))
+		for i, t := range batch {
+			reqs[i] = github.TimelineRequest{NodeID: t.NodeID, Since: t.Since}
+		}
+		timelines, limit, err := p.gh.Timelines(ctx, reqs)
+		if err != nil {
+			errs = append(errs, err)
+			if _, limited := github.RateLimitWait(err); limited {
+				break
+			}
+			continue
+		}
+		res.Cost += limit.Cost
+		res.Remaining = limit.Remaining
+
+		for i, tl := range timelines {
+			recorded, stillOpen, err := p.record(ctx, batch[i], tl)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			res.Tracked++
+			res.Events += recorded
+			if !stillOpen {
+				res.Closed++
+			}
+		}
+	}
+	return res, errors.Join(errs...)
+}
+
+// record writes the events of one timeline together with the advanced
+// tracking cursor, and reports how many events were new and whether the pull
+// request is still tracked.
+func (p *Poller) record(ctx context.Context, t tracking, tl github.Timeline) (int, bool, error) {
+	subject := t.subject()
+	var events []event.Event
+	for _, item := range tl.Items {
+		ev, ok, err := itemEvent(subject, item)
+		if err != nil {
+			return 0, false, err
+		}
+		if ok {
+			events = append(events, ev)
+		}
+	}
+	for _, r := range tl.Reviews {
+		ev, err := reviewEvent(subject, r)
+		if err != nil {
+			return 0, false, err
+		}
+		events = append(events, ev)
+	}
+
+	if n := len(tl.Items); n > 0 {
+		last := tl.Items[n-1].CreatedAt
+		next := last.Add(-trackOverlap)
+		if tl.HasMore {
+			// Continue right at the last item: with the overlap, a burst of
+			// more than a page of items inside it would be read forever.
+			next = last
+		}
+		if next.After(t.Since) {
+			t.Since = next
+		}
+	}
+	if !tl.Found {
+		p.log.Warn("tracked pull request no longer exists", "pr", trackKey(subject))
+	}
+	t.Open = tl.Found && tl.State == "OPEN"
+
+	c, err := t.cursor()
+	if err != nil {
+		return 0, false, err
+	}
+	inserted, err := p.journal.Write(ctx, journal.Batch{Events: events, Cursors: []journal.Cursor{c}})
+	if err != nil {
+		return 0, false, fmt.Errorf("%s: %w", trackKey(subject), err)
+	}
+	return len(inserted), t.Open, nil
+}
+
+// itemEvent maps a timeline item to an event; ok is false for an item type
+// vidan does not record.
+func itemEvent(subject event.Subject, item github.TimelineItem) (ev event.Event, ok bool, err error) {
+	var (
+		typ     event.Type
+		payload any = struct{}{}
+	)
+	switch item.Typename {
+	case github.ItemReviewRequested:
+		typ, payload = event.TypeReviewRequested, event.ReviewRequest{Reviewer: reviewer(item.RequestedReviewer)}
+	case github.ItemReviewRequestRemoved:
+		typ, payload = event.TypeReviewRequestRemoved, event.ReviewRequest{Reviewer: reviewer(item.RequestedReviewer)}
+	case github.ItemReviewDismissed:
+		d := event.ReviewDismissed{PreviousState: item.PreviousReviewState}
+		if item.Review != nil {
+			d.ReviewID, d.ReviewAuthor = item.Review.DatabaseID, login(item.Review.Author)
+		}
+		typ, payload = event.TypeReviewDismissed, d
+	case github.ItemReadyForReview:
+		typ = event.TypeReadyForReview
+	case github.ItemConvertToDraft:
+		typ = event.TypeConvertedToDraft
+	case github.ItemMerged:
+		typ, payload = event.TypeMerged, event.Merged{MergeCommitSHA: oid(item.Commit)}
+	case github.ItemClosed:
+		typ, payload = event.TypeClosed, event.Closed{StateReason: item.StateReason}
+	case github.ItemReopened:
+		typ = event.TypeReopened
+	case github.ItemBaseRefChanged:
+		typ, payload = event.TypeBaseChanged, event.BaseChanged{From: item.PreviousRefName, To: item.CurrentRefName}
+	case github.ItemAutomaticBaseChangeSucceeded:
+		typ, payload = event.TypeBaseChanged, event.BaseChanged{From: item.OldBase, To: item.NewBase, Automatic: true}
+	case github.ItemBaseRefForcePushed:
+		fp := event.BaseForcePushed{Before: oid(item.BeforeCommit), After: oid(item.AfterCommit)}
+		if item.Ref != nil {
+			fp.Ref = item.Ref.Name
+		}
+		typ, payload = event.TypeBaseForcePushed, fp
+	default:
+		return event.Event{}, false, nil
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return event.Event{}, false, err
+	}
+	return githubEvent(typ, event.NodeKey(item.ID), item.CreatedAt, subject, login(item.Actor), data), true, nil
+}
+
+// reviewEvent records a submitted review. Its time is when it was submitted,
+// which is when it became visible.
+func reviewEvent(subject event.Subject, r github.Review) (event.Event, error) {
+	data, err := json.Marshal(event.ReviewSubmitted{ReviewID: r.DatabaseID, State: r.State, CommitSHA: oid(r.Commit)})
+	if err != nil {
+		return event.Event{}, err
+	}
+	return githubEvent(event.TypeReviewSubmitted, event.NodeKey(r.ID), r.SubmittedAt, subject, login(r.Author), data), nil
+}
+
+func reviewer(r *github.RequestedReviewer) event.Reviewer {
+	if r == nil {
+		return event.Reviewer{Kind: "unknown"}
+	}
+	switch r.Typename {
+	case "Team":
+		org := ""
+		if r.Organization != nil {
+			org = r.Organization.Login
+		}
+		return event.Reviewer{Kind: "team", Login: org + "/" + r.Slug}
+	case "User":
+		return event.Reviewer{Kind: "user", Login: r.Login}
+	case "Bot":
+		return event.Reviewer{Kind: "bot", Login: r.Login}
+	case "Mannequin":
+		return event.Reviewer{Kind: "mannequin", Login: r.Login}
+	}
+	return event.Reviewer{Kind: "unknown", Login: r.Login}
+}
+
+// login is an account's login; GitHub shows a deleted account as "ghost".
+func login(a *github.Account) string {
+	if a == nil || a.Login == "" {
+		return "ghost"
+	}
+	return a.Login
+}
+
+func oid(c *github.Commit) string {
+	if c == nil {
+		return ""
+	}
+	return c.OID
+}

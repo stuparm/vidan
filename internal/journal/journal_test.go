@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -305,8 +306,12 @@ func TestReopenKeepsEventsAndMigratesOnce(t *testing.T) {
 	if err := j.reader.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&migrations); err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 1 {
-		t.Errorf("schema_migrations has %d rows, want 1", migrations)
+	files, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migrations != len(files) {
+		t.Errorf("schema_migrations has %d rows, want one per migration (%d)", migrations, len(files))
 	}
 	// A seq is never reused: the next event continues after the last one.
 	got, err := j.Append(context.Background(), testEvent("b"))
@@ -450,5 +455,49 @@ func TestHas(t *testing.T) {
 		if got != want {
 			t.Errorf("Has(%q) = %v, want %v", key, got, want)
 		}
+	}
+}
+
+func TestWriteSetsCursorsWithEvents(t *testing.T) {
+	j := openTest(t, "")
+	ctx := context.Background()
+
+	if _, err := j.Write(ctx, Batch{Events: []event.Event{testEvent("a")}, Cursors: []Cursor{{Key: "src/x", Value: "1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	// A batch with only cursors, overwriting one and adding another.
+	if _, err := j.Write(ctx, Batch{Cursors: []Cursor{{Key: "src/x", Value: "2"}, {Key: "src/y", Value: "3"}, {Key: "other", Value: "4"}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if v, ok, err := j.Cursor(ctx, "src/x"); err != nil || !ok || v != "2" {
+		t.Errorf("Cursor(src/x) = %q, %v, %v; want 2", v, ok, err)
+	}
+	if _, ok, err := j.Cursor(ctx, "missing"); err != nil || ok {
+		t.Errorf("Cursor(missing) = %v, %v; want not set", ok, err)
+	}
+	got, err := j.Cursors(ctx, "src/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(got) != "[{src/x 2} {src/y 3}]" {
+		t.Errorf("Cursors(src/) = %v", got)
+	}
+	if n := len(readAll(t, j)); n != 1 {
+		t.Errorf("journal has %d events, want 1", n)
+	}
+}
+
+func TestFailedBatchSetsNoCursor(t *testing.T) {
+	j := openTest(t, "", WithApplier(&countingApplier{fail: "a"}))
+	ctx := context.Background()
+	if _, err := j.Write(ctx, Batch{Events: []event.Event{testEvent("a")}, Cursors: []Cursor{{Key: "k", Value: "v"}}}); err == nil {
+		t.Fatal("Write succeeded, want the Apply error")
+	}
+	if _, ok, _ := j.Cursor(ctx, "k"); ok {
+		t.Error("the cursor of a failed batch was set")
+	}
+	if _, err := j.Write(ctx, Batch{Cursors: []Cursor{{Key: "", Value: "v"}}}); err == nil {
+		t.Error("Write accepted an empty cursor key")
 	}
 }
