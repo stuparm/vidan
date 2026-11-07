@@ -1,0 +1,12 @@
+# vidan configuration. Copy to ~/.config/vidan/vidan.yaml, or point
+# $VIDAN_CONFIG at your copy.
+
+github:
+  # GitHub search queries. vidan records every pull request they return.
+  # A pull request leaves `user-review-requested:@me` once you have reviewed
+  # it; vidan keeps what it already recorded.
+  discover:
+    - "is:pr is:open user-review-requested:@me"
+    - "is:pr is:open team-review-requested:acme/core"
+  # How often the queries run: at least 1m, 5m when unset.
+  discover_every: 5m

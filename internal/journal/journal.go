@@ -265,6 +265,15 @@ func (j *Journal) insert(ctx context.Context, tx *sql.Tx, e event.Event) (event.
 	return e, true, nil
 }
 
+// Has reports whether an event with the dedup key is in the journal.
+func (j *Journal) Has(ctx context.Context, dedupKey string) (bool, error) {
+	var exists bool
+	if err := j.reader.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM events WHERE dedup_key = ?)`, dedupKey).Scan(&exists); err != nil {
+		return false, fmt.Errorf("journal: has %s: %w", dedupKey, err)
+	}
+	return exists, nil
+}
+
 // Query selects events from the journal, in seq order.
 type Query struct {
 	AfterSeq int64  // only events with a greater seq

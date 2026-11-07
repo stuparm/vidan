@@ -1,0 +1,188 @@
+package poller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stuparm/vidan/internal/event"
+	"github.com/stuparm/vidan/internal/github"
+	"github.com/stuparm/vidan/internal/journal"
+)
+
+var githubNow = time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
+
+// fakeGitHub answers searches from a fixed table and counts pull request
+// fetches.
+type fakeGitHub struct {
+	results  map[string][]github.SearchItem
+	failures map[string]error // per query
+	pulls    map[string]int   // fetches per "owner/name#number"
+}
+
+func (f *fakeGitHub) SearchPullRequests(_ context.Context, query string) (github.SearchResult, error) {
+	if err := f.failures[query]; err != nil {
+		return github.SearchResult{}, err
+	}
+	items := f.results[query]
+	return github.SearchResult{Total: len(items), Items: items}, nil
+}
+
+func (f *fakeGitHub) PullRequest(_ context.Context, repo string, number int) (github.PullRequest, error) {
+	f.pulls[fmt.Sprintf("%s#%d", repo, number)]++
+	return github.PullRequest{
+		NodeID:    fmt.Sprintf("PR_%s_%d", repo, number),
+		Number:    number,
+		Title:     "Add cache",
+		State:     "open",
+		HTMLURL:   fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
+		CreatedAt: githubNow.Add(-time.Hour),
+		User:      github.User{Login: "alice"},
+		Base:      github.Branch{Ref: "main", SHA: "base1", Repo: &github.Repository{FullName: repo}},
+		Head:      github.Branch{Ref: "cache", SHA: "head1", Repo: &github.Repository{FullName: "alice/api"}},
+	}, nil
+}
+
+func (f *fakeGitHub) Now() time.Time { return githubNow }
+
+func item(repo string, number int) github.SearchItem {
+	return github.SearchItem{Repo: repo, Number: number}
+}
+
+func newPoller(t *testing.T, gh *fakeGitHub, queries ...string) (*Poller, *journal.Journal) {
+	t.Helper()
+	if gh.pulls == nil {
+		gh.pulls = make(map[string]int)
+	}
+	j, err := journal.Open(context.Background(), filepath.Join(t.TempDir(), "vidan.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { j.Close() })
+	return New(gh, j, queries, slog.New(slog.NewTextHandler(io.Discard, nil))), j
+}
+
+func events(t *testing.T, j *journal.Journal) []event.Event {
+	t.Helper()
+	evs, err := j.Read(context.Background(), journal.Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evs
+}
+
+func TestDiscoverRecordsEachPullRequestOnce(t *testing.T) {
+	gh := &fakeGitHub{results: map[string][]github.SearchItem{
+		"mine": {item("acme/api", 7), item("acme/web", 3)},
+		"team": {item("acme/api", 7)}, // also found by the first query
+	}}
+	p, j := newPoller(t, gh, "mine", "team")
+	ctx := context.Background()
+
+	res, err := p.Discover(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res != (DiscoverResult{Found: 2, New: 2}) {
+		t.Errorf("first pass = %+v, want 2 found, 2 new", res)
+	}
+
+	// The next pass finds the same pull requests: nothing new, and no fetch.
+	res, err = p.Discover(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res != (DiscoverResult{Found: 2, New: 0}) {
+		t.Errorf("second pass = %+v, want 2 found, 0 new", res)
+	}
+	for pr, n := range gh.pulls {
+		if n != 1 {
+			t.Errorf("%s fetched %d times, want once", pr, n)
+		}
+	}
+	if n := len(events(t, j)); n != 2 {
+		t.Errorf("journal has %d events, want 2", n)
+	}
+}
+
+func TestDiscoveredEvent(t *testing.T) {
+	gh := &fakeGitHub{results: map[string][]github.SearchItem{"mine": {item("acme/api", 7)}}}
+	p, j := newPoller(t, gh, "mine")
+	if _, err := p.Discover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	evs := events(t, j)
+	if len(evs) != 1 {
+		t.Fatalf("journal has %d events, want 1", len(evs))
+	}
+	e := evs[0]
+	if e.Type != event.TypePRDiscovered || e.SchemaVersion != event.PRDiscoveredSchemaVersion {
+		t.Errorf("type = %s v%d", e.Type, e.SchemaVersion)
+	}
+	if e.Subject != (event.Subject{Repo: "acme/api", PR: 7}) {
+		t.Errorf("subject = %+v", e.Subject)
+	}
+	if e.Source != event.SourceGitHub || e.Actor != "alice" || e.Agent != event.AgentHuman {
+		t.Errorf("source/actor/agent = %s/%s/%s", e.Source, e.Actor, e.Agent)
+	}
+	if !e.OccurredAt.Equal(githubNow) {
+		t.Errorf("occurred_at = %v, want GitHub's clock %v", e.OccurredAt, githubNow)
+	}
+
+	var got event.PRDiscovered
+	if err := json.Unmarshal(e.Data, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := event.PRDiscovered{
+		NodeID: "PR_acme/api_7", Title: "Add cache", Author: "alice", URL: "https://github.com/acme/api/pull/7",
+		State: "open", BaseRef: "main", BaseSHA: "base1", HeadRef: "cache", HeadSHA: "head1",
+		HeadRepo: "alice/api", CreatedAt: githubNow.Add(-time.Hour), Query: "mine",
+	}
+	if !got.CreatedAt.Equal(want.CreatedAt) {
+		t.Errorf("created_at = %v, want %v", got.CreatedAt, want.CreatedAt)
+	}
+	got.CreatedAt = want.CreatedAt
+	if got != want {
+		t.Errorf("payload =\n %+v\nwant\n %+v", got, want)
+	}
+}
+
+func TestFailingQueryDoesNotStopTheOthers(t *testing.T) {
+	gh := &fakeGitHub{
+		results:  map[string][]github.SearchItem{"good": {item("acme/api", 7)}},
+		failures: map[string]error{"bad": &github.APIError{Status: 422, Message: "invalid team"}},
+	}
+	p, _ := newPoller(t, gh, "bad", "good")
+
+	res, err := p.Discover(context.Background())
+	var apiErr *github.APIError
+	if !errors.As(err, &apiErr) {
+		t.Errorf("err = %v, want the failing query's APIError", err)
+	}
+	if res.New != 1 {
+		t.Errorf("new = %d, want 1 from the good query", res.New)
+	}
+}
+
+func TestRateLimitStopsThePass(t *testing.T) {
+	gh := &fakeGitHub{
+		results:  map[string][]github.SearchItem{"later": {item("acme/api", 7)}},
+		failures: map[string]error{"first": &github.RateLimitError{Resource: "search", Wait: 40 * time.Second}},
+	}
+	p, _ := newPoller(t, gh, "first", "later")
+
+	res, err := p.Discover(context.Background())
+	if wait, limited := github.RateLimitWait(err); !limited || wait != 40*time.Second {
+		t.Errorf("RateLimitWait = %s, %v; want 40s", wait, limited)
+	}
+	if res.Found != 0 {
+		t.Errorf("found = %d, want 0: the pass should stop at the rate limit", res.Found)
+	}
+}

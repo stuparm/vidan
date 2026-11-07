@@ -435,3 +435,20 @@ func TestOpenDoesNotNeedTheWriteLock(t *testing.T) {
 		t.Errorf("Open and Read took %v while another writer held the lock", elapsed)
 	}
 }
+
+func TestHas(t *testing.T) {
+	j := openTest(t, "")
+	ctx := context.Background()
+	if _, err := j.Append(ctx, testEvent("a")); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]bool{"a": true, "b": false} {
+		got, err := j.Has(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("Has(%q) = %v, want %v", key, got, want)
+		}
+	}
+}

@@ -10,13 +10,13 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/journal"
 )
@@ -27,14 +27,15 @@ var version = "dev"
 const usage = `usage: vidan <command> [flags]
 
 commands:
-  version   print the version
+  run       watch GitHub and record what happens (vidan run -h for flags)
   events    print events from the journal (vidan events -h for flags)
+  version   print the version
 `
 
 func main() {
 	// Logs go to stderr, so that stdout carries only a command's output.
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	if err := run(context.Background(), os.Args[1:], os.Stdout); err != nil {
+	if err := run(context.Background(), os.Args[1:], os.Stdout, log); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(2)
 		}
@@ -43,7 +44,7 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, args []string, out io.Writer) error {
+func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) error {
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, usage)
 		return flag.ErrHelp
@@ -52,6 +53,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	case "version":
 		fmt.Fprintf(out, "vidan %s (%s)\n", version, runtime.Version())
 		return nil
+	case "run":
+		return runDaemon(ctx, args[1:], log)
 	case "events":
 		return runEvents(ctx, args[1:], out)
 	case "help", "-h", "--help":
@@ -80,7 +83,7 @@ func runEvents(ctx context.Context, args []string, out io.Writer) error {
 		}
 	}
 
-	path, err := journalPath()
+	path, err := config.JournalPath()
 	if err != nil {
 		return err
 	}
@@ -146,26 +149,4 @@ func parsePR(s string) (repo string, number int, err error) {
 		return "", 0, fmt.Errorf("pull request %q is not owner/repo#number", s)
 	}
 	return repo, number, nil
-}
-
-// journalPath returns the journal's location, creating its directory: under
-// $VIDAN_STATE_DIR if set, else $XDG_STATE_HOME/vidan, else
-// ~/.local/state/vidan.
-func journalPath() (string, error) {
-	dir := os.Getenv("VIDAN_STATE_DIR")
-	if dir == "" {
-		base := os.Getenv("XDG_STATE_HOME")
-		if base == "" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return "", fmt.Errorf("state directory: %w", err)
-			}
-			base = filepath.Join(home, ".local", "state")
-		}
-		dir = filepath.Join(base, "vidan")
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("state directory: %w", err)
-	}
-	return filepath.Join(dir, "vidan.db"), nil
 }
