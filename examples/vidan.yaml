@@ -38,3 +38,8 @@ review:
   window: 14d
   # Whether your own pull requests wait too. false when unset.
   own_prs: false
+  # Logins whose pull requests never wait, in any repository: bots (a GitHub
+  # App's account ends with [bot]), machine users, or people. Nothing is
+  # skipped automatically. Inside [...] a login with [bot] needs quotes.
+  skip_authors:
+    - dependabot[bot]

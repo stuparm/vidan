@@ -195,6 +195,12 @@ func TestWhetherAPullRequestWaits(t *testing.T) {
 		}, nil, "", ""},
 		{"own pull request", func(j *journal) { j.discovered("ME", at(50)) }, nil, OwnPR, ""},
 		{"own pull request, own ones wanted", func(j *journal) { j.discovered("me", at(50)) }, func(r *Rules) { r.OwnPRs = true }, "", ""},
+		{"skipped author", func(j *journal) { j.discovered("Renovate[bot]", at(50)) }, func(r *Rules) {
+			r.SkipAuthors = []string{"carol", "renovate[bot]"}
+		}, Skipped, ""},
+		{"skipped list names someone else", func(j *journal) { j.discovered("alice", at(50)) }, func(r *Rules) {
+			r.SkipAuthors = []string{"carol"}
+		}, "", ""},
 		{"idle", func(j *journal) {
 			j.discovered("alice", at(0)).requested("acme/core", at(1)).reviewed(1, "carol", "COMMENTED", at(70))
 		}, func(r *Rules) { r.Window = 24 * time.Hour }, Idle, ""},

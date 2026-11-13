@@ -30,6 +30,10 @@ type Review struct {
 	// OwnPRs puts pull requests authored by the token's user in the queue
 	// too, e.g. ones that another agent opened under the user's account.
 	OwnPRs bool `yaml:"own_prs"`
+	// SkipAuthors lists the logins whose pull requests never wait, as GitHub
+	// shows a pull request's author: a bot such as "dependabot[bot]", a
+	// machine user, or a person.
+	SkipAuthors []string `yaml:"skip_authors"`
 }
 
 // GitHub configures how vidan finds and follows pull requests.
@@ -160,6 +164,9 @@ var (
 	// userLogin matches a GitHub login as reviews show it; managed users'
 	// logins end with "_" and a short code.
 	userLogin = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	// authorLogin matches a pull request author's login; a GitHub App's bot
+	// account ends with "[bot]".
+	authorLogin = regexp.MustCompile(`^[A-Za-z0-9_-]+(\[bot\])?$`)
 	// teamName matches "org/slug".
 	teamName = regexp.MustCompile(`^([A-Za-z0-9_-]+)/([A-Za-z0-9._-]+)$`)
 )
@@ -242,7 +249,29 @@ func (c Config) validate() error {
 	if g.TrackEvery < minTrackEvery {
 		errs = append(errs, fmt.Errorf("github.track_every %s is below %s", g.TrackEvery, minTrackEvery))
 	}
+	errs = append(errs, validateSkipAuthors(c.Review.SkipAuthors)...)
 	return errors.Join(errs...)
+}
+
+func validateSkipAuthors(logins []string) []error {
+	var errs []error
+	seen := make(map[string]bool)
+	for i, login := range logins {
+		field := fmt.Sprintf("review.skip_authors[%d]", i)
+		if seen[strings.ToLower(login)] {
+			errs = append(errs, fmt.Errorf("%s: %q is listed twice", field, login))
+		}
+		seen[strings.ToLower(login)] = true
+		switch {
+		case login == Me:
+			errs = append(errs, fmt.Errorf("%s: for your own pull requests use review.own_prs", field))
+		case strings.HasPrefix(login, "@"):
+			errs = append(errs, fmt.Errorf("%s: %q: write the login without @ (%s)", field, login, login[1:]))
+		case !authorLogin.MatchString(login):
+			errs = append(errs, fmt.Errorf("%s: %q is not a login", field, login))
+		}
+	}
+	return errs
 }
 
 // validateReview checks the review section of the repository name.

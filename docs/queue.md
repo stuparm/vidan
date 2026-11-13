@@ -25,6 +25,9 @@ github:
 review:
   window: 14d
   own_prs: false
+  skip_authors:
+    - dependabot[bot]
+    - build-bot
 ```
 
 - `until_reviewed_by` lists who ends a pull request's wait by approving it or
@@ -36,6 +39,11 @@ review:
   (`14d`) or a duration (`36h`). Default `14d`.
 - `own_prs` lets your own pull requests wait too, for example ones another
   agent opened under your account. Default `false`.
+- `skip_authors` lists the logins whose pull requests never wait, in every
+  repository: bots (a GitHub App's account ends with `[bot]`), machine users,
+  or people. Nothing is skipped automatically: a new bot waits until you list
+  it. In a `[...]` list, quote a login with `[bot]` (`["dependabot[bot]"]`):
+  YAML reads the brackets otherwise.
 
 ## Who waits
 
@@ -47,6 +55,7 @@ unless:
 | closed | merged or closed (counted; `vidan queue -all` lists them) |
 | draft | it is a draft; it waits again once ready for review |
 | own pull request | its author is you and `own_prs` is off |
+| skipped author | its author is in `skip_authors` |
 | reviewed | someone in `until_reviewed_by` approved it or requested changes (see below) |
 | idle | no activity for longer than `window` |
 

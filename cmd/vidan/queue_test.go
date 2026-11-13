@@ -16,7 +16,7 @@ func TestQueueRules(t *testing.T) {
 			"acme/api": {Review: &config.RepoReview{UntilReviewedBy: []string{config.Me, "acme/core"}}},
 			"acme/web": {},
 		}},
-		Review: config.Review{Window: config.Span(48 * time.Hour), OwnPRs: true},
+		Review: config.Review{Window: config.Span(48 * time.Hour), OwnPRs: true, SkipAuthors: []string{"dependabot[bot]"}},
 	}
 	r := queueRules(cfg, "alice")
 	if api := r.Repos["acme/api"]; api == nil || strings.Join(api.UntilReviewedBy, ",") != "alice,acme/core" {
@@ -25,7 +25,7 @@ func TestQueueRules(t *testing.T) {
 	if web, ok := r.Repos["acme/web"]; !ok || web != nil {
 		t.Errorf("acme/web = %+v (present %v), want watched without rules", web, ok)
 	}
-	if r.Window != 48*time.Hour || !r.OwnPRs {
+	if r.Window != 48*time.Hour || !r.OwnPRs || strings.Join(r.SkipAuthors, ",") != "dependabot[bot]" {
 		t.Errorf("rules = %+v", r)
 	}
 }

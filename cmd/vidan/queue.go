@@ -71,9 +71,10 @@ func runQueue(ctx context.Context, args []string, out io.Writer) error {
 // replaced by me, the login of the account vidan watches GitHub as.
 func queueRules(cfg config.Config, me string) queue.Rules {
 	r := queue.Rules{
-		Repos:  make(map[string]*queue.RepoRules, len(cfg.GitHub.Repos)),
-		Window: time.Duration(cfg.Review.Window),
-		OwnPRs: cfg.Review.OwnPRs,
+		Repos:       make(map[string]*queue.RepoRules, len(cfg.GitHub.Repos)),
+		Window:      time.Duration(cfg.Review.Window),
+		OwnPRs:      cfg.Review.OwnPRs,
+		SkipAuthors: cfg.Review.SkipAuthors,
 	}
 	for name, repo := range cfg.GitHub.Repos {
 		if repo.Review == nil {

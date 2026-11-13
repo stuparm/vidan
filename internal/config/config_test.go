@@ -258,3 +258,33 @@ func TestLoadReviewErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadSkipAuthors(t *testing.T) {
+	base := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\nreview:\n  skip_authors: "
+	// A login with [bot] needs quotes inside [...], not in a block list.
+	for _, list := range []string{
+		`["dependabot[bot]", build-bot, carol_ab12]`,
+		"\n    - dependabot[bot]\n    - build-bot\n    - carol_ab12",
+	} {
+		c, err := Load(writeConfig(t, base+list+"\n"))
+		if err != nil {
+			t.Fatalf("%s: %v", list, err)
+		}
+		if got := strings.Join(c.Review.SkipAuthors, ","); got != "dependabot[bot],build-bot,carol_ab12" {
+			t.Errorf("%s: skip_authors = %s", list, got)
+		}
+	}
+	for list, wantErr := range map[string]string{
+		`["@me"]`:         "use review.own_prs",
+		`["@alice"]`:      `write the login without @ (alice)`,
+		`[bob, Bob]`:      `"Bob" is listed twice`,
+		`["a b"]`:         `"a b" is not a login`,
+		`["acme/core"]`:   `"acme/core" is not a login`,
+		`["x[bot]extra"]`: `is not a login`,
+	} {
+		_, err := Load(writeConfig(t, base+list+"\n"))
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("skip_authors %s: Load() = %v, want error containing %q", list, err, wantErr)
+		}
+	}
+}
