@@ -38,11 +38,12 @@ type tracking struct {
 
 	// The last state recorded, to derive what changed.
 	Head string `json:"head,omitempty"`
-	// HeadPending is when vidan first saw a head whose push the activity API
-	// did not show yet.
-	HeadPending time.Time    `json:"head_pending,omitzero"`
-	Merge       mergeability `json:"merge,omitzero"`
-	CI          ciState      `json:"ci,omitzero"`
+	// HeadPending is when vidan first saw HeadPendingSHA, a head whose push
+	// the activity API did not show yet.
+	HeadPending    time.Time    `json:"head_pending,omitzero"`
+	HeadPendingSHA string       `json:"head_pending_sha,omitempty"`
+	Merge          mergeability `json:"merge,omitzero"`
+	CI             ciState      `json:"ci,omitzero"`
 	// Changes counts the events derived from snapshots. It is part of their
 	// dedup keys, so a state that returns (PENDING, SUCCESS, PENDING again)
 	// is recorded each time; it advances in the same transaction as the

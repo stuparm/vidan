@@ -58,7 +58,9 @@ timestamp of the item; for a review, the moment it was submitted.
   head, and none of its checks, until the push appears. If it has not appeared
   after five minutes, or the head's repository cannot be read (a deleted or
   inaccessible fork), the change is recorded with the time vidan first saw the
-  head, and `time_source: observed` says so.
+  head, and `time_source: observed` says so. A waiting head that is replaced
+  before it is recorded (for example while vidan was stopped) starts a new
+  wait, for the new head.
 - **Mergeability and checks** come from the same query, at no extra cost, and
   are recorded when they change for the current head, with the time vidan read
   them and `github` as the actor. A state that comes back (checks re-run:

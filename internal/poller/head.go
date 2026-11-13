@@ -21,11 +21,13 @@ import (
 // When the activity API does not show the push yet, nothing is recorded and
 // the head waits, up to headWait; after that, or when the head's repository
 // cannot be read (a deleted or inaccessible fork), the change is recorded with
-// the time vidan first saw it.
+// the time vidan first saw it. A waiting head that is replaced before it is
+// recorded (for example while vidan was stopped) starts a new wait for the
+// new head.
 func (p *Poller) headChanges(ctx context.Context, t *tracking, tl github.Timeline, now time.Time) ([]event.Event, error) {
 	subject := t.subject()
-	if t.HeadPending.IsZero() {
-		t.HeadPending = now
+	if t.HeadPending.IsZero() || t.HeadPendingSHA != tl.HeadSHA {
+		t.HeadPending, t.HeadPendingSHA = now, tl.HeadSHA
 	}
 
 	var pushes []github.Push
@@ -57,7 +59,7 @@ func (p *Poller) headChanges(ctx context.Context, t *tracking, tl github.Timelin
 			}
 			events = append(events, ev)
 		}
-		t.Head, t.HeadPending = tl.HeadSHA, time.Time{}
+		t.Head, t.HeadPending, t.HeadPendingSHA = tl.HeadSHA, time.Time{}, ""
 		return events, nil
 	}
 	if readable && now.Sub(t.HeadPending) < headWait {
@@ -69,7 +71,7 @@ func (p *Poller) headChanges(ctx context.Context, t *tracking, tl github.Timelin
 		return nil, err
 	}
 	ev := derivedEvent(t, event.TypeHeadChanged, t.HeadPending, "github", data)
-	t.Head, t.HeadPending = tl.HeadSHA, time.Time{}
+	t.Head, t.HeadPending, t.HeadPendingSHA = tl.HeadSHA, time.Time{}, ""
 	return []event.Event{ev}, nil
 }
 

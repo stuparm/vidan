@@ -159,6 +159,48 @@ func TestNewHeadWaitsForItsPush(t *testing.T) {
 	}
 }
 
+func TestReplacedPendingHeadWaitsAgain(t *testing.T) {
+	f := newHeadFixture(t)
+	f.state("h1", "MERGEABLE", "m1", "SUCCESS")
+	f.pushed(push("PSH_1", "h0", "h1", created.Add(-time.Hour), "push"))
+	f.track()
+
+	// h2 waits for its push.
+	f.state("h2", "UNKNOWN", "", "PENDING")
+	f.gh.now = githubNow.Add(time.Minute)
+	f.track()
+
+	// h3 replaces it while vidan is stopped; after the restart, past h2's
+	// wait, the activity API fails for a moment.
+	f.state("h3", "UNKNOWN", "", "PENDING")
+	f.gh.now = githubNow.Add(time.Minute + headWait + time.Hour)
+	f.gh.pushesErr = &github.APIError{Status: 502, Message: "Server Error"}
+	if res := f.track(); res.Events != 0 {
+		t.Fatalf("recorded %d events; want h3 to wait for its own push", res.Events)
+	}
+	if tr := trackingOf(t, f.p, "acme/api", 7); tr.Head != "h1" || tr.HeadPendingSHA != "h3" || !tr.HeadPending.Equal(f.gh.now) {
+		t.Errorf("tracking = %+v, want h3 pending since now", tr)
+	}
+
+	// The pushes appear: both are recorded with their own times.
+	f.gh.pushesErr = nil
+	f.pushed(
+		push("PSH_3", "h2", "h3", githubNow.Add(30*time.Minute), "push"),
+		push("PSH_2", "h1", "h2", githubNow.Add(30*time.Second), "push"),
+		push("PSH_1", "h0", "h1", created.Add(-time.Hour), "push"))
+	f.gh.now = f.gh.now.Add(time.Minute)
+	f.track()
+	evs, heads := eventsOf[event.HeadChanged](t, f.j, event.TypeHeadChanged)
+	if len(heads) != 3 || heads[1].After != "h2" || heads[2].After != "h3" ||
+		heads[1].TimeSource != "activity" || heads[2].TimeSource != "activity" ||
+		!evs[2].OccurredAt.Equal(githubNow.Add(30*time.Minute)) {
+		t.Errorf("head changes = %+v, want h1→h2→h3 at the pushes' times", heads)
+	}
+	if tr := trackingOf(t, f.p, "acme/api", 7); tr.Head != "h3" || !tr.HeadPending.IsZero() || tr.HeadPendingSHA != "" {
+		t.Errorf("tracking = %+v, want h3 recorded, nothing pending", tr)
+	}
+}
+
 func TestHeadFallsBackToObservedTime(t *testing.T) {
 	t.Run("after waiting", func(t *testing.T) {
 		f := newHeadFixture(t)
