@@ -23,7 +23,7 @@ where it stopped:
 |---|---|---|
 | `pr.review_requested` | a review was requested | `reviewer`: `kind` (user, team, bot, mannequin, unknown) and `login` (`org/slug` for a team) |
 | `pr.review_request_removed` | a review request was withdrawn or satisfied | same as above |
-| `review.submitted` | a review was submitted | `review_id`, `state`, `commit_sha` (the head it was made on). `state` is `DISMISSED` when the review was dismissed before vidan first saw it: that is not a verdict, and the matching `review.dismissed` carries the original one |
+| `review.submitted` | a review was submitted | `review_id`, `state`, `commit_sha` (the head it was made on), `on_behalf_of` (the teams, as `org/slug`, whose review request it answered; `[]` for none; missing in schema version 1). `state` is `DISMISSED` when the review was dismissed before vidan first saw it: that is not a verdict, and the matching `review.dismissed` carries the original one |
 | `review.dismissed` | a review was dismissed | `review_id`, `review_author`, `previous_state` |
 | `pr.converted_to_draft`, `pr.ready_for_review` | the draft state changed | none |
 | `pr.merged` | merged | `merge_commit_sha` |
@@ -35,7 +35,14 @@ where it stopped:
 | `ci.changed` | the combined state of the head's checks changed | `head_sha`, `state` (SUCCESS, FAILURE, ERROR, PENDING, EXPECTED, or `none` without checks), counts by state |
 
 Each event's dedup key is GitHub's node ID of the timeline item or review, so
-reading the same item twice records it once. `occurred_at` is GitHub's
+reading the same item twice records it once.
+
+Reviews are the latest 50 of a pull request plus each reviewer's latest
+approval or change request, so that an approval on a busy pull request is not
+lost. The teams of a review are read once, when vidan first sees it, with a
+separate query: inside the tracking query they would cost about twelve times
+more on every pass. If that read fails, the new reviews wait for the next
+pass; the rest of the pull request is recorded. `occurred_at` is GitHub's
 timestamp of the item; for a review, the moment it was submitted.
 
 ## The head, its mergeability and its checks

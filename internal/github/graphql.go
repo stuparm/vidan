@@ -53,9 +53,11 @@ type Timeline struct {
 
 	Items   []TimelineItem
 	HasMore bool // more items follow the last of Items
-	// Reviews are the latest 50 submitted reviews. They are read apart from
-	// the timeline: a review's createdAt is when its author started it, while
-	// it was still pending and invisible, so a since filter can skip it.
+	// Reviews are the latest 50 submitted reviews, plus each reviewer's latest
+	// approval or change request when it is older than those (on a busy pull
+	// request, an approval can fall out of the latest 50). They are read apart
+	// from the timeline: a review's createdAt is when its author started it,
+	// while it was still pending and invisible, so a since filter can skip it.
 	Reviews []Review
 }
 
@@ -93,6 +95,16 @@ type RequestedReviewer struct {
 	Login        string   `json:"login"`      // User, Bot, Mannequin
 	Slug         string   `json:"slug"`       // Team
 	Organization *Account `json:"organization"`
+}
+
+// TeamName is a team's name as vidan writes it everywhere: "org/slug". An
+// organization GitHub does not return leaves the org part empty.
+func TeamName(org *Account, slug string) string {
+	name := ""
+	if org != nil {
+		name = org.Login
+	}
+	return name + "/" + slug
 }
 
 // DismissedReview is the review a dismissal refers to.
@@ -184,7 +196,8 @@ func timelineQuery(n int) string {
 	for i := range n {
 		fmt.Fprintf(&b, "  pr%[1]d: node(id: $id%[1]d) { ... on PullRequest { ...snapshot "+
 			"timelineItems(since: $since%[1]d, first: 100, itemTypes: [%[2]s]) { pageInfo { hasNextPage } nodes { ...item } } "+
-			"reviews(last: 50, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { nodes { ...review } } } }\n",
+			"reviews(last: 50, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) { nodes { ...review } } "+
+			"latestOpinionatedReviews(first: 100) { nodes { ...review } } } }\n",
 			i, timelineItemTypes)
 	}
 	b.WriteString("}\n")
@@ -266,6 +279,9 @@ func (c *Client) Timelines(ctx context.Context, reqs []TimelineRequest) ([]Timel
 			Reviews struct {
 				Nodes []Review `json:"nodes"`
 			} `json:"reviews"`
+			LatestOpinionatedReviews struct {
+				Nodes []Review `json:"nodes"`
+			} `json:"latestOpinionatedReviews"`
 		}
 		if err := json.Unmarshal(raw, &pr); err != nil {
 			return nil, RateLimit{}, fmt.Errorf("github: graphql: decode %s: %w", alias, err)
@@ -292,10 +308,106 @@ func (c *Client) Timelines(ctx context.Context, reqs []TimelineRequest) ([]Timel
 		}
 		tl.Items = pr.TimelineItems.Nodes
 		tl.HasMore = pr.TimelineItems.PageInfo.HasNextPage
-		tl.Reviews = pr.Reviews.Nodes
+		tl.Reviews = mergeReviews(pr.Reviews.Nodes, pr.LatestOpinionatedReviews.Nodes)
 		timelines[i] = tl
 	}
 	return timelines, limit, nil
+}
+
+// mergeReviews returns latest followed by the reviews of opinionated that it
+// does not already hold, by node id.
+func mergeReviews(latest, opinionated []Review) []Review {
+	seen := make(map[string]bool, len(latest))
+	for _, r := range latest {
+		seen[r.ID] = true
+	}
+	for _, r := range opinionated {
+		if !seen[r.ID] {
+			seen[r.ID] = true
+			latest = append(latest, r)
+		}
+	}
+	return latest
+}
+
+// MaxReviewTeamsPerQuery is how many reviews one ReviewTeams call can read.
+const MaxReviewTeamsPerQuery = 100
+
+// reviewTeamsQuery reads n reviews, aliased r0..r<n-1>.
+func reviewTeamsQuery(n int) string {
+	var b strings.Builder
+	b.WriteString("query(")
+	for i := range n {
+		fmt.Fprintf(&b, "$id%d: ID!, ", i)
+	}
+	b.WriteString(") {\n  rateLimit { cost remaining resetAt }\n")
+	for i := range n {
+		fmt.Fprintf(&b, "  r%[1]d: node(id: $id%[1]d) { ... on PullRequestReview { onBehalfOf(first: 25) { nodes { slug organization { login } } } } }\n", i)
+	}
+	b.WriteString("}\n")
+	return b.String()
+}
+
+// ReviewTeams returns the teams each review was made on behalf of, by review
+// node id, as TeamName writes them. It reads up to MaxReviewTeamsPerQuery
+// reviews in one query. A review made on behalf of no team maps to an empty,
+// non-nil slice; a review GitHub does not resolve is absent from the map, so
+// that an absent review is never taken for one without teams.
+//
+// The teams are read apart from the timeline because they are expensive
+// there: inside the latest 50 reviews of 25 pull requests they raised a
+// tracking query from 1 point to 12, while 60 reviews read by id cost 1.
+func (c *Client) ReviewTeams(ctx context.Context, ids []string) (map[string][]string, RateLimit, error) {
+	if len(ids) == 0 {
+		return map[string][]string{}, RateLimit{}, nil
+	}
+	if len(ids) > MaxReviewTeamsPerQuery {
+		return nil, RateLimit{}, fmt.Errorf("github: teams of %d reviews requested, at most %d per query", len(ids), MaxReviewTeamsPerQuery)
+	}
+	vars := make(map[string]any, len(ids))
+	for i, id := range ids {
+		vars[fmt.Sprintf("id%d", i)] = id
+	}
+	data, err := c.graphQL(ctx, reviewTeamsQuery(len(ids)), vars)
+	if err != nil {
+		return nil, RateLimit{}, err
+	}
+	var limit RateLimit
+	if raw := data.fields["rateLimit"]; raw != nil {
+		if err := json.Unmarshal(raw, &limit); err != nil {
+			return nil, RateLimit{}, fmt.Errorf("github: graphql: decode rateLimit: %w", err)
+		}
+	}
+	teams := make(map[string][]string, len(ids))
+	for i, id := range ids {
+		alias := fmt.Sprintf("r%d", i)
+		raw := data.fields[alias]
+		if data.notFound[alias] || raw == nil || string(raw) == "null" {
+			continue
+		}
+		var review struct {
+			OnBehalfOf *struct {
+				Nodes []*struct {
+					Slug         string   `json:"slug"`
+					Organization *Account `json:"organization"`
+				} `json:"nodes"`
+			} `json:"onBehalfOf"`
+		}
+		if err := json.Unmarshal(raw, &review); err != nil {
+			return nil, RateLimit{}, fmt.Errorf("github: graphql: decode %s: %w", alias, err)
+		}
+		if review.OnBehalfOf == nil { // a node of another type
+			continue
+		}
+		names := []string{}
+		for _, t := range review.OnBehalfOf.Nodes {
+			if t != nil { // a team the token cannot see
+				names = append(names, TeamName(t.Organization, t.Slug))
+			}
+		}
+		teams[id] = names
+	}
+	return teams, limit, nil
 }
 
 type stateCount struct {

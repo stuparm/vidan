@@ -102,6 +102,11 @@ type ReviewSubmitted struct {
 	// carries the original state.
 	State     string `json:"state"`
 	CommitSHA string `json:"commit_sha"` // the head the review was made on
+	// OnBehalfOf lists the teams, as "org/slug", whose review request the
+	// review answered: GitHub records a review on behalf of the requested
+	// teams its author belongs to. Empty when it answered none. Added in
+	// schema version 2; a version 1 event does not say.
+	OnBehalfOf []string `json:"on_behalf_of"`
 }
 
 // ReviewDismissed is the payload of TypeReviewDismissed.

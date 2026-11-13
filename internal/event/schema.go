@@ -10,9 +10,11 @@ func SchemaVersion(t Type) int {
 		TypeConvertedToDraft, TypeReadyForReview,
 		TypeMerged, TypeClosed, TypeReopened,
 		TypeBaseChanged, TypeBaseForcePushed,
-		TypeReviewSubmitted, TypeReviewDismissed,
+		TypeReviewDismissed,
 		TypeHeadChanged, TypeMergeabilityChanged, TypeCIChanged:
 		return 1
+	case TypeReviewSubmitted:
+		return 2 // 2: on_behalf_of
 	}
 	return 0
 }

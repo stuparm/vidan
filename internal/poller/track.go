@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"time"
@@ -148,8 +149,20 @@ func (p *Poller) Track(ctx context.Context) (TrackResult, error) {
 		res.Cost += limit.Cost
 		res.Remaining = limit.Remaining
 
+		// A failure to read the teams of new reviews holds back only those
+		// reviews: the rest of the batch is recorded, and the reviews are
+		// read again on the next pass.
+		teams, teamsLimit, teamsErr := p.newReviewTeams(ctx, timelines)
+		res.Cost += teamsLimit.Cost
+		if teamsLimit.Cost > 0 {
+			res.Remaining = teamsLimit.Remaining
+		}
+		if teamsErr != nil {
+			errs = append(errs, teamsErr)
+		}
+
 		for i, tl := range timelines {
-			recorded, stillOpen, err := p.record(ctx, batch[i], tl)
+			recorded, stillOpen, err := p.record(ctx, batch[i], tl, teams)
 			if err != nil {
 				errs = append(errs, err)
 				continue
@@ -160,14 +173,50 @@ func (p *Poller) Track(ctx context.Context) (TrackResult, error) {
 				res.Closed++
 			}
 		}
+		if _, limited := github.RateLimitWait(teamsErr); limited {
+			break
+		}
 	}
 	return res, errors.Join(errs...)
 }
 
+// newReviewTeams reads the teams of the reviews in timelines that are not in
+// the journal yet, and returns them by review node id. Reviews already in the
+// journal are not read and are absent from the result, and so are new reviews
+// GitHub did not resolve or that a failed read left out: record skips every
+// review absent from the result. The rate limit returned is the last read's,
+// with Cost summed over all reads.
+func (p *Poller) newReviewTeams(ctx context.Context, timelines []github.Timeline) (map[string][]string, github.RateLimit, error) {
+	var ids []string
+	for _, tl := range timelines {
+		for _, r := range tl.Reviews {
+			known, err := p.journal.Has(ctx, event.NodeKey(r.ID))
+			if err != nil {
+				return nil, github.RateLimit{}, err
+			}
+			if !known {
+				ids = append(ids, r.ID)
+			}
+		}
+	}
+	teams := make(map[string][]string, len(ids))
+	var limit github.RateLimit
+	for start := 0; start < len(ids); start += github.MaxReviewTeamsPerQuery {
+		got, l, err := p.gh.ReviewTeams(ctx, ids[start:min(start+github.MaxReviewTeamsPerQuery, len(ids))])
+		if err != nil {
+			return teams, limit, fmt.Errorf("teams of new reviews: %w", err)
+		}
+		limit = github.RateLimit{Cost: limit.Cost + l.Cost, Remaining: l.Remaining, ResetAt: l.ResetAt}
+		maps.Copy(teams, got)
+	}
+	return teams, limit, nil
+}
+
 // record writes the events of one timeline together with the advanced
 // tracking cursor, and reports how many events were new and whether the pull
-// request is still tracked.
-func (p *Poller) record(ctx context.Context, t tracking, tl github.Timeline) (int, bool, error) {
+// request is still tracked. A review is recorded only when teams holds it
+// (see newReviewTeams).
+func (p *Poller) record(ctx context.Context, t tracking, tl github.Timeline, teams map[string][]string) (int, bool, error) {
 	subject := t.subject()
 	now := p.gh.Now()
 	var events []event.Event
@@ -181,7 +230,11 @@ func (p *Poller) record(ctx context.Context, t tracking, tl github.Timeline) (in
 		}
 	}
 	for _, r := range tl.Reviews {
-		ev, err := reviewEvent(subject, r)
+		onBehalfOf, ok := teams[r.ID]
+		if !ok {
+			continue
+		}
+		ev, err := reviewEvent(subject, r, onBehalfOf)
 		if err != nil {
 			return 0, false, err
 		}
@@ -289,8 +342,11 @@ func itemEvent(subject event.Subject, item github.TimelineItem) (ev event.Event,
 
 // reviewEvent records a submitted review. Its time is when it was submitted,
 // which is when it became visible.
-func reviewEvent(subject event.Subject, r github.Review) (event.Event, error) {
-	data, err := json.Marshal(event.ReviewSubmitted{ReviewID: r.DatabaseID, State: r.State, CommitSHA: oid(r.Commit)})
+func reviewEvent(subject event.Subject, r github.Review, onBehalfOf []string) (event.Event, error) {
+	if onBehalfOf == nil {
+		onBehalfOf = []string{} // version 2 always says: [] is "no team", never unknown
+	}
+	data, err := json.Marshal(event.ReviewSubmitted{ReviewID: r.DatabaseID, State: r.State, CommitSHA: oid(r.Commit), OnBehalfOf: onBehalfOf})
 	if err != nil {
 		return event.Event{}, err
 	}
@@ -303,11 +359,7 @@ func reviewer(r *github.RequestedReviewer) event.Reviewer {
 	}
 	switch r.Typename {
 	case "Team":
-		org := ""
-		if r.Organization != nil {
-			org = r.Organization.Login
-		}
-		return event.Reviewer{Kind: "team", Login: org + "/" + r.Slug}
+		return event.Reviewer{Kind: "team", Login: github.TeamName(r.Organization, r.Slug)}
 	case "User":
 		return event.Reviewer{Kind: "user", Login: r.Login}
 	case "Bot":

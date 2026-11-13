@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/github"
+	"github.com/stuparm/vidan/internal/journal"
 )
 
 func at(minute int) time.Time { return time.Date(2026, 11, 7, 10, minute, 0, 0, time.UTC) }
@@ -39,7 +41,8 @@ func TestTrackRecordsEveryItemType(t *testing.T) {
 	id := nodeID("acme/api", 7)
 	team := &github.RequestedReviewer{Typename: "Team", Slug: "core", Organization: &github.Account{Login: "acme"}}
 	gh := &fakeGitHub{
-		results: map[string][]github.SearchItem{"mine": {item("acme/api", 7)}},
+		results:     map[string][]github.SearchItem{"mine": {item("acme/api", 7)}},
+		reviewTeams: map[string][]string{"PRR_1": {"acme/core"}},
 		timelines: map[string]github.Timeline{id: {Found: true, State: "OPEN", Items: []github.TimelineItem{
 			{Typename: github.ItemReviewRequested, ID: "RRE_1", CreatedAt: at(1), Actor: &github.Account{Login: "alice"}, RequestedReviewer: team},
 			{Typename: github.ItemReviewRequestRemoved, ID: "RRRE_1", CreatedAt: at(2), Actor: &github.Account{Login: "alice"}},
@@ -68,8 +71,8 @@ func TestTrackRecordsEveryItemType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Tracked != 1 || res.Events != 12 || res.Cost != 1 {
-		t.Errorf("result = %+v, want 1 tracked, 12 events, cost 1", res)
+	if res.Tracked != 1 || res.Events != 12 || res.Cost != 2 {
+		t.Errorf("result = %+v, want 1 tracked, 12 events, cost 2 (timeline and the new review's teams)", res)
 	}
 
 	byKey := make(map[string]event.Event)
@@ -78,7 +81,7 @@ func TestTrackRecordsEveryItemType(t *testing.T) {
 		if e.Type == event.TypePRDiscovered {
 			continue
 		}
-		if e.Source != event.SourceGitHub || e.Agent != event.AgentHuman || e.SchemaVersion != 1 {
+		if e.Source != event.SourceGitHub || e.Agent != event.AgentHuman || e.SchemaVersion != event.SchemaVersion(e.Type) {
 			t.Errorf("%s: source/agent/version = %s/%s/%d", e.Type, e.Source, e.Agent, e.SchemaVersion)
 		}
 		if e.Subject != (event.Subject{Repo: "acme/api", PR: 7}) {
@@ -100,7 +103,7 @@ func TestTrackRecordsEveryItemType(t *testing.T) {
 		{"gh:CE_1", "pr.closed", "alice", `{"state_reason":"COMPLETED"}`, at(9)},
 		{"gh:REE_1", "pr.reopened", "alice", `{}`, at(10)},
 		{"gh:ME_1", "pr.merged", "alice", `{"merge_commit_sha":"m1"}`, at(11)},
-		{"gh:PRR_1", "review.submitted", "bob", `{"review_id":42,"state":"APPROVED","commit_sha":"h1"}`, at(4).Add(30 * time.Second)},
+		{"gh:PRR_1", "review.submitted", "bob", `{"review_id":42,"state":"APPROVED","commit_sha":"h1","on_behalf_of":["acme/core"]}`, at(4).Add(30 * time.Second)},
 	}
 	for _, c := range checks {
 		e, ok := byKey[c.key]
@@ -410,5 +413,181 @@ func TestTrackBatchesOnlyWatchedPullRequests(t *testing.T) {
 		if got, want := trackingOf(t, p, "acme/api", i).Since, at(i).Add(-trackOverlap); !got.Equal(want) {
 			t.Errorf("acme/api#%d since %v, want %v", i, got, want)
 		}
+	}
+}
+
+// review is a submitted review by author at minute.
+func review(id, author string, minute int) github.Review {
+	return github.Review{ID: id, State: "APPROVED", SubmittedAt: at(minute), Author: &github.Account{Login: author}, Commit: &github.Commit{OID: "h1"}}
+}
+
+// reviewPayloads returns the payloads of the journal's review.submitted
+// events by review node id.
+func reviewPayloads(t *testing.T, j *journal.Journal) map[string]string {
+	t.Helper()
+	out := make(map[string]string)
+	for _, e := range events(t, j) {
+		if e.Type == event.TypeReviewSubmitted {
+			out[strings.TrimPrefix(e.DedupKey, "gh:")] = string(e.Data)
+		}
+	}
+	return out
+}
+
+func TestReviewTeamsAreReadOnceForNewReviews(t *testing.T) {
+	ctx := context.Background()
+	id := nodeID("acme/api", 7)
+	gh := &fakeGitHub{
+		results:     map[string][]github.SearchItem{"mine": {item("acme/api", 7)}},
+		reviewTeams: map[string][]string{"PRR_1": {"acme/core"}},
+		timelines: map[string]github.Timeline{id: {Found: true, State: "OPEN", Reviews: []github.Review{
+			review("PRR_1", "bob", 1), review("PRR_2", "carol", 2),
+		}}},
+	}
+	p, j := newPoller(t, gh, "mine")
+	if _, err := p.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Track(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(gh.reviewTeamsCalls) != "[[PRR_1 PRR_2]]" {
+		t.Errorf("teams read for %v, want one read of both new reviews", gh.reviewTeamsCalls)
+	}
+	got := reviewPayloads(t, j)
+	if !strings.Contains(got["PRR_1"], `"on_behalf_of":["acme/core"]`) || !strings.Contains(got["PRR_2"], `"on_behalf_of":[]`) {
+		t.Errorf("payloads = %v, want acme/core for PRR_1 and an empty list (not null) for PRR_2", got)
+	}
+
+	// Known reviews cost nothing; a new one is read alone.
+	gh.reviewTeamsCalls = nil
+	if _, err := p.Track(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(gh.reviewTeamsCalls) != 0 {
+		t.Errorf("teams read again for known reviews: %v", gh.reviewTeamsCalls)
+	}
+	tl := gh.timelines[id]
+	tl.Reviews = append(tl.Reviews, review("PRR_3", "dave", 3))
+	gh.timelines[id] = tl
+	if _, err := p.Track(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(gh.reviewTeamsCalls) != "[[PRR_3]]" {
+		t.Errorf("teams read for %v, want only the new review", gh.reviewTeamsCalls)
+	}
+}
+
+func TestUnreadReviewTeamsHoldBackOnlyNewReviews(t *testing.T) {
+	ctx := context.Background()
+	id := nodeID("acme/api", 7)
+	newFixture := func(t *testing.T) (*fakeGitHub, *Poller, *journal.Journal) {
+		gh := &fakeGitHub{
+			results: map[string][]github.SearchItem{"mine": {item("acme/api", 7)}},
+			timelines: map[string]github.Timeline{id: {Found: true, State: "OPEN",
+				Items:   []github.TimelineItem{{Typename: github.ItemReadyForReview, ID: "RFR_1", CreatedAt: at(1), Actor: &github.Account{Login: "alice"}}},
+				Reviews: []github.Review{review("PRR_1", "bob", 2), review("PRR_2", "carol", 3)},
+			}},
+		}
+		p, j := newPoller(t, gh, "mine")
+		if _, err := p.Discover(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return gh, p, j
+	}
+	typesOf := func(j *journal.Journal) map[event.Type]int {
+		n := make(map[event.Type]int)
+		for _, e := range events(t, j) {
+			n[e.Type]++
+		}
+		return n
+	}
+
+	t.Run("failed read", func(t *testing.T) {
+		gh, p, j := newFixture(t)
+		gh.reviewTeamsErr = &github.APIError{Status: 502, Message: "Server Error"}
+		if _, err := p.Track(ctx); err == nil {
+			t.Error("a failed read of review teams is not reported")
+		}
+		if n := typesOf(j); n[event.TypeReadyForReview] != 1 || n[event.TypeReviewSubmitted] != 0 {
+			t.Errorf("recorded %v, want the timeline item and no review", n)
+		}
+		gh.reviewTeamsErr = nil
+		if _, err := p.Track(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if n := typesOf(j); n[event.TypeReviewSubmitted] != 2 {
+			t.Errorf("recorded %v, want both reviews on the next pass", n)
+		}
+	})
+
+	t.Run("review GitHub does not resolve", func(t *testing.T) {
+		gh, p, j := newFixture(t)
+		gh.unresolved = map[string]bool{"PRR_2": true}
+		if _, err := p.Track(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := reviewPayloads(t, j); len(got) != 1 || got["PRR_1"] == "" {
+			t.Errorf("recorded %v, want only PRR_1", got)
+		}
+		gh.unresolved = nil
+		if _, err := p.Track(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := reviewPayloads(t, j); len(got) != 2 {
+			t.Errorf("recorded %v, want PRR_2 once GitHub resolves it", got)
+		}
+	})
+
+	t.Run("rate limit stops the pass after the batch", func(t *testing.T) {
+		var items []github.SearchItem
+		for n := 1; n <= github.MaxTimelinesPerQuery+1; n++ {
+			items = append(items, item("acme/api", n))
+		}
+		gh := &fakeGitHub{
+			results:        map[string][]github.SearchItem{"mine": items},
+			timelines:      map[string]github.Timeline{nodeID("acme/api", 1): {Found: true, State: "OPEN", Reviews: []github.Review{review("PRR_1", "bob", 2)}}},
+			reviewTeamsErr: &github.RateLimitError{Resource: "graphql", Wait: time.Minute},
+		}
+		p, j := newPoller(t, gh, "mine")
+		if _, err := p.Discover(ctx); err != nil {
+			t.Fatal(err)
+		}
+		res, err := p.Track(ctx)
+		if _, limited := github.RateLimitWait(err); !limited {
+			t.Errorf("err = %v, want the rate limit", err)
+		}
+		if len(gh.timelineCalls) != 1 || res.Tracked != github.MaxTimelinesPerQuery {
+			t.Errorf("%d timeline reads, %d tracked; want the first batch recorded, then a stop", len(gh.timelineCalls), res.Tracked)
+		}
+		if got := reviewPayloads(t, j); len(got) != 0 {
+			t.Errorf("recorded %v without its teams", got)
+		}
+	})
+}
+
+func TestReviewTeamsAreReadInChunks(t *testing.T) {
+	ctx := context.Background()
+	var reviews []github.Review
+	for n := range github.MaxReviewTeamsPerQuery + 1 {
+		reviews = append(reviews, review(fmt.Sprintf("PRR_%d", n), "bob", 1))
+	}
+	gh := &fakeGitHub{
+		results:   map[string][]github.SearchItem{"mine": {item("acme/api", 7)}},
+		timelines: map[string]github.Timeline{nodeID("acme/api", 7): {Found: true, State: "OPEN", Reviews: reviews}},
+	}
+	p, j := newPoller(t, gh, "mine")
+	if _, err := p.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.Track(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gh.reviewTeamsCalls) != 2 || len(gh.reviewTeamsCalls[0]) != github.MaxReviewTeamsPerQuery || len(gh.reviewTeamsCalls[1]) != 1 {
+		t.Errorf("teams read in %d calls", len(gh.reviewTeamsCalls))
+	}
+	if res.Cost != 3 || len(reviewPayloads(t, j)) != github.MaxReviewTeamsPerQuery+1 {
+		t.Errorf("cost %d, %d reviews; want 3 (1 timeline + 2 team reads) and all reviews", res.Cost, len(reviewPayloads(t, j)))
 	}
 }

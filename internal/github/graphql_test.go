@@ -54,6 +54,12 @@ func TestTimelines(t *testing.T) {
 			"reviews": {"nodes": [
 				{"id": "PRR_1", "databaseId": 42, "state": "DISMISSED", "submittedAt": "2026-11-07T10:30:00Z",
 				 "author": {"login": "bob"}, "commit": {"oid": "abc"}}
+			]},
+			"latestOpinionatedReviews": {"nodes": [
+				{"id": "PRR_1", "databaseId": 42, "state": "DISMISSED", "submittedAt": "2026-11-07T10:30:00Z",
+				 "author": {"login": "bob"}, "commit": {"oid": "abc"}},
+				{"id": "PRR_0", "databaseId": 41, "state": "APPROVED", "submittedAt": "2026-11-01T10:00:00Z",
+				 "author": {"login": "carol"}, "commit": {"oid": "old"}}
 			]}},
 		"pr1": null
 	}, "errors": [{"type": "NOT_FOUND", "path": ["pr1"], "message": "Could not resolve to a node"}]}`, &vars)
@@ -81,7 +87,7 @@ func TestTimelines(t *testing.T) {
 	}
 
 	a := tls[0]
-	if !a.Found || a.State != "OPEN" || !a.HasMore || len(a.Items) != 2 || len(a.Reviews) != 1 {
+	if !a.Found || a.State != "OPEN" || !a.HasMore || len(a.Items) != 2 || len(a.Reviews) != 2 {
 		t.Fatalf("timeline 0 = %+v", a)
 	}
 	req := a.Items[0]
@@ -95,6 +101,11 @@ func TestTimelines(t *testing.T) {
 	}
 	if r := a.Reviews[0]; r.ID != "PRR_1" || r.Commit.OID != "abc" || !r.SubmittedAt.Equal(time.Date(2026, 11, 7, 10, 30, 0, 0, time.UTC)) {
 		t.Errorf("review = %+v", r)
+	}
+	// The latest opinionated reviews add carol's older approval, and bob's
+	// review, read twice, once.
+	if r := a.Reviews[1]; r.ID != "PRR_0" || r.State != "APPROVED" || r.Author.Login != "carol" {
+		t.Errorf("older approval = %+v", r)
 	}
 
 	if a.HeadSHA != "h2" || a.HeadRef != "feature/cache" || a.HeadRepo != "alice/api" ||
@@ -169,7 +180,62 @@ func TestTimelineQueryShape(t *testing.T) {
 	if !strings.Contains(q, "reviews(last: 50, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED])") {
 		t.Error("submitted reviews are not read as the latest 50, pending ones excluded")
 	}
+	if !strings.Contains(q, "latestOpinionatedReviews(first: 100) { nodes { ...review } }") {
+		t.Error("each reviewer's latest approval or change request is not read")
+	}
+	if strings.Contains(q, "onBehalfOf") {
+		t.Error("the tracking query reads the teams of reviews, which cost a dozen times more there")
+	}
 	if strings.Contains(q, "HEAD_REF_FORCE_PUSHED_EVENT") || strings.Contains(q, "PULL_REQUEST_COMMIT") {
 		t.Error("the query reads head changes, which come from the activity API")
+	}
+}
+
+func TestReviewTeams(t *testing.T) {
+	var vars map[string]any
+	c := graphQLServer(t, http.StatusOK, `{"data": {
+		"rateLimit": {"cost": 1, "remaining": 4980, "resetAt": "2026-11-07T13:00:00Z"},
+		"r0": {"onBehalfOf": {"nodes": [{"slug": "core", "organization": {"login": "acme"}}, null, {"slug": "infra", "organization": {"login": "acme"}}]}},
+		"r1": {"onBehalfOf": {"nodes": []}},
+		"r2": null,
+		"r3": {}
+	}, "errors": [{"type": "NOT_FOUND", "path": ["r2"], "message": "Could not resolve to a node"}]}`, &vars)
+
+	teams, limit, err := c.ReviewTeams(context.Background(), []string{"PRR_a", "PRR_b", "PRR_gone", "PR_other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vars["id0"] != "PRR_a" || vars["id3"] != "PR_other" {
+		t.Errorf("variables = %v", vars)
+	}
+	if limit.Cost != 1 || limit.Remaining != 4980 {
+		t.Errorf("rate limit = %+v", limit)
+	}
+	if got := fmt.Sprint(teams["PRR_a"]); got != "[acme/core acme/infra]" {
+		t.Errorf("PRR_a teams = %s, want the visible teams as org/slug", got)
+	}
+	if got, ok := teams["PRR_b"]; !ok || got == nil || len(got) != 0 {
+		t.Errorf("PRR_b teams = %#v (present %v), want an empty, non-nil list", got, ok)
+	}
+	for _, id := range []string{"PRR_gone", "PR_other"} {
+		if got, ok := teams[id]; ok {
+			t.Errorf("%s = %v; a review GitHub does not resolve must be absent, not taken for one without teams", id, got)
+		}
+	}
+
+	if got, _, err := c.ReviewTeams(context.Background(), nil); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("no ids = %v, %v; want an empty map and no request", got, err)
+	}
+	if _, _, err := c.ReviewTeams(context.Background(), make([]string, MaxReviewTeamsPerQuery+1)); err == nil {
+		t.Error("accepted more than MaxReviewTeamsPerQuery")
+	}
+}
+
+func TestReviewTeamsQueryShape(t *testing.T) {
+	q := reviewTeamsQuery(2)
+	for _, want := range []string{"$id1: ID!", "r1: node(id: $id1)", "... on PullRequestReview", "onBehalfOf(first: 25) { nodes { slug organization { login } } }"} {
+		if !strings.Contains(q, want) {
+			t.Errorf("query lacks %q", want)
+		}
 	}
 }

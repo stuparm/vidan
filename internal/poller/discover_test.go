@@ -40,6 +40,13 @@ type fakeGitHub struct {
 	pushesErr   error
 	pushesCalls int
 
+	// The teams of reviews, by review node id; an id missing here is answered
+	// with no teams, and one in unresolved is left out of the answer.
+	reviewTeams      map[string][]string
+	unresolved       map[string]bool
+	reviewTeamsErr   error
+	reviewTeamsCalls [][]string
+
 	now time.Time // GitHub's clock; githubNow when zero
 }
 
@@ -66,6 +73,25 @@ func (f *fakeGitHub) Timelines(_ context.Context, reqs []github.TimelineRequest)
 		out[i] = tl
 	}
 	return out, github.RateLimit{Cost: 1, Remaining: 4999}, nil
+}
+
+func (f *fakeGitHub) ReviewTeams(_ context.Context, ids []string) (map[string][]string, github.RateLimit, error) {
+	f.reviewTeamsCalls = append(f.reviewTeamsCalls, ids)
+	if f.reviewTeamsErr != nil {
+		return nil, github.RateLimit{}, f.reviewTeamsErr
+	}
+	out := make(map[string][]string, len(ids))
+	for _, id := range ids {
+		if f.unresolved[id] {
+			continue
+		}
+		teams := f.reviewTeams[id]
+		if teams == nil {
+			teams = []string{}
+		}
+		out[id] = teams
+	}
+	return out, github.RateLimit{Cost: 1, Remaining: 4998}, nil
 }
 
 func (f *fakeGitHub) SearchPullRequests(_ context.Context, query string) (github.SearchResult, error) {
