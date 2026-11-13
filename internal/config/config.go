@@ -34,7 +34,22 @@ type Review struct {
 	// shows a pull request's author: a bot such as "dependabot[bot]", a
 	// machine user, or a person.
 	SkipAuthors []string `yaml:"skip_authors"`
+
+	// ReviewCount is how many reviews vidan starts per ReviewInterval: -1
+	// without limit, 0 none. Required when a repository has a review
+	// section, so that reviews never start by default.
+	ReviewCount *int `yaml:"review_count"`
+	// ReviewInterval is the length of the intervals the budget applies to,
+	// counted from when vidan starts; a restart starts a new interval. At
+	// least an hour; required when ReviewCount is above 0.
+	ReviewInterval Span `yaml:"review_interval"`
+	// Quiet is how long a pull request must go without a push before vidan
+	// reviews its head.
+	Quiet Span `yaml:"quiet"`
 }
+
+// Unlimited is the ReviewCount without a limit.
+const Unlimited = -1
 
 // GitHub configures how vidan finds and follows pull requests.
 type GitHub struct {
@@ -155,6 +170,9 @@ const (
 	minTrackEvery = 30 * time.Second
 
 	defaultWindow = Span(14 * 24 * time.Hour)
+	defaultQuiet  = Span(30 * time.Minute)
+	// Shorter review intervals are not allowed.
+	minReviewInterval = Span(time.Hour)
 )
 
 // repoName matches "owner/name" with the characters GitHub allows in both.
@@ -198,6 +216,9 @@ func Load(path string) (Config, error) {
 	}
 	if c.Review.Window == 0 {
 		c.Review.Window = defaultWindow
+	}
+	if c.Review.Quiet == 0 {
+		c.Review.Quiet = defaultQuiet
 	}
 	if err := c.validate(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
@@ -250,7 +271,27 @@ func (c Config) validate() error {
 		errs = append(errs, fmt.Errorf("github.track_every %s is below %s", g.TrackEvery, minTrackEvery))
 	}
 	errs = append(errs, validateSkipAuthors(c.Review.SkipAuthors)...)
+	errs = append(errs, c.validateBudget()...)
 	return errors.Join(errs...)
+}
+
+func (c Config) validateBudget() []error {
+	r := c.Review
+	var errs []error
+	if r.ReviewInterval != 0 && r.ReviewInterval < minReviewInterval {
+		errs = append(errs, fmt.Errorf("review.review_interval %s is below %s", r.ReviewInterval, minReviewInterval))
+	}
+	switch {
+	case r.ReviewCount == nil:
+		if c.GitHub.Reviewed() {
+			errs = append(errs, errors.New("review.review_count is required when a repository has a review section: -1 (no limit), 0 (no reviews), or how many reviews per review_interval"))
+		}
+	case *r.ReviewCount < Unlimited:
+		errs = append(errs, fmt.Errorf("review.review_count %d: use -1 (no limit), 0 (no reviews), or a positive number", *r.ReviewCount))
+	case *r.ReviewCount > 0 && r.ReviewInterval == 0:
+		errs = append(errs, fmt.Errorf("review.review_interval is required with review_count %d", *r.ReviewCount))
+	}
+	return errs
 }
 
 func validateSkipAuthors(logins []string) []error {

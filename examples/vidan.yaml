@@ -33,6 +33,16 @@ github:
 
 # The review queue (see docs/queue.md).
 review:
+  # How many reviews vidan starts per review_interval: -1 without limit, 0
+  # none. Required as soon as a repository has a review section.
+  review_count: 5
+  # The intervals the budget applies to, counted from when vidan starts (a
+  # restart starts a new one): at least 1h. For reviews spread evenly, use a
+  # count of 1 and a shorter interval, such as 4h48m for five a day.
+  review_interval: 24h
+  # How long a pull request must go without a push before vidan reviews it.
+  # 30m when unset.
+  quiet: 30m
   # How long a pull request may be idle (no push, ready for review or review
   # request) and still wait: days (14d) or a duration (36h). 14d when unset.
   window: 14d

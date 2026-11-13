@@ -23,6 +23,8 @@ github:
         - "is:pr is:open user-review-requested:@me"
       # no review section: tracked, never queued
 review:
+  review_count: 5    # required with a review section: see reviews.md
+  review_interval: 24h
   window: 14d
   own_prs: false
   skip_authors:
@@ -91,3 +93,5 @@ request waits again, when:
   until it is idle longer than `window`.
 - `@me` is the account the daemon recorded when it started. Before the first
   `vidan run` with this version, `vidan queue` says so and stops.
+
+When vidan reviews the waiting pull requests: see [reviews](reviews.md).

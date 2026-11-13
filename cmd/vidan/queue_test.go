@@ -8,6 +8,7 @@ import (
 
 	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/queue"
+	"github.com/stuparm/vidan/internal/scheduler"
 )
 
 func TestQueueRules(t *testing.T) {
@@ -42,15 +43,21 @@ func TestPrintQueue(t *testing.T) {
 		},
 		Closed: []queue.Entry{{Repo: "acme/api", PR: 1, Author: "dave", Reason: queue.Closed}},
 	}
+	plan := &scheduler.Plan{
+		Items:          []scheduler.Item{{Entry: q.Waiting[0], Position: 1, State: scheduler.QuietPeriod, QuietUntil: time.Date(2026, 11, 13, 12, 30, 0, 0, time.Local)}},
+		RunsInInterval: 2, IntervalEnd: time.Date(2026, 11, 13, 15, 21, 0, 0, time.Local),
+	}
+	settings := scheduler.Settings{Reviewer: "noop", Budget: scheduler.Budget{Count: 5, Interval: 24 * time.Hour}}
 	var out bytes.Buffer
-	if err := printQueue(&out, q, "alice", config.Span(14*24*time.Hour), now, false); err != nil {
+	if err := printQueue(&out, q, plan, settings, "alice", config.Span(14*24*time.Hour), now, false); err != nil {
 		t.Fatal(err)
 	}
 	// Column widths are tabwriter's business: compare words.
 	got := strings.Join(strings.Fields(out.String()), " ")
 	for _, want := range []string{
 		"Waiting for review: 1 (as alice, idle limit 14d)",
-		"1 acme/api#7 3d alice Add cache",
+		"vidan reviews this interval: 2/5, next interval at Nov 13 15:21 (reviewer noop)",
+		"1 acme/api#7 3d quiet until 12:30 alice Add cache",
 		"acme/api#8 changes requested by carol for acme/core, 5h ago bob",
 		"acme/api#9 idle 20d bob",
 		"acme/web#3 draft bob",
@@ -67,5 +74,24 @@ func TestAge(t *testing.T) {
 		if got := age(d); got != want {
 			t.Errorf("age(%s) = %s, want %s", d, got, want)
 		}
+	}
+}
+
+func TestBudgetLine(t *testing.T) {
+	plan := &scheduler.Plan{}
+	for s, want := range map[scheduler.Settings]string{
+		{Reviewer: "noop", Budget: scheduler.Budget{Count: scheduler.Unlimited}}: "vidan reviews: no limit (reviewer noop)",
+		{Reviewer: "noop", Budget: scheduler.Budget{Count: 0}}:                   "vidan reviews: off (review_count 0)",
+	} {
+		if got := budgetLine(plan, s); got != want {
+			t.Errorf("budgetLine(%+v) = %q, want %q", s.Budget, got, want)
+		}
+	}
+	if got := budgetLine(nil, scheduler.Settings{}); !strings.Contains(got, "not scheduled") {
+		t.Errorf("without a plan: %q", got)
+	}
+	reviewed := scheduler.Item{State: scheduler.Reviewed, ReviewedAt: time.Now().Add(-2 * time.Hour)}
+	if got := stateText(reviewed, time.Now()); got != "reviewed this head 2h ago" {
+		t.Errorf("stateText(reviewed) = %q", got)
 	}
 }

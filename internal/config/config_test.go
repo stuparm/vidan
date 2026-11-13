@@ -193,6 +193,8 @@ github:
 review:
   window: 10d
   own_prs: true
+  review_count: 3
+  review_interval: 12h
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -285,6 +287,50 @@ func TestLoadSkipAuthors(t *testing.T) {
 		_, err := Load(writeConfig(t, base+list+"\n"))
 		if err == nil || !strings.Contains(err.Error(), wantErr) {
 			t.Errorf("skip_authors %s: Load() = %v, want error containing %q", list, err, wantErr)
+		}
+	}
+}
+
+func TestLoadBudget(t *testing.T) {
+	reviewed := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review:\n        until_reviewed_by: [\"@me\"]\n"
+	tracked := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n"
+
+	for budget, want := range map[string]string{
+		"review:\n  review_count: -1\n":                          "-1/0s",
+		"review:\n  review_count: 0\n":                           "0/0s",
+		"review:\n  review_count: 0\n  review_interval: 2h\n":    "0/2h0m0s",
+		"review:\n  review_count: 5\n  review_interval: 1d\n":    "5/24h0m0s",
+		"review:\n  review_count: 1\n  review_interval: 4h48m\n": "1/4h48m0s",
+	} {
+		c, err := Load(writeConfig(t, reviewed+budget))
+		if err != nil {
+			t.Errorf("%q: %v", budget, err)
+			continue
+		}
+		if got := fmt.Sprintf("%d/%s", *c.Review.ReviewCount, time.Duration(c.Review.ReviewInterval)); got != want {
+			t.Errorf("%q: budget %s, want %s", budget, got, want)
+		}
+		if time.Duration(c.Review.Quiet) != 30*time.Minute {
+			t.Errorf("%q: quiet %s, want the 30m default", budget, time.Duration(c.Review.Quiet))
+		}
+	}
+	if c, err := Load(writeConfig(t, tracked)); err != nil || c.Review.ReviewCount != nil {
+		t.Errorf("a config that only tracks: %v, review_count %v; want it to load without a budget", err, c.Review.ReviewCount)
+	}
+
+	for budget, wantErr := range map[string]string{
+		"":                                 "review.review_count is required",
+		"review:\n  review_interval: 2h\n": "review.review_count is required",
+		"review:\n  review_count: -2\n":    "review.review_count -2",
+		"review:\n  review_count: 5\n":     "review.review_interval is required with review_count 5",
+		"review:\n  review_count: 5\n  review_interval: 59m\n":             "review.review_interval 59m0s is below 1h0m0s",
+		"review:\n  review_count: -1\n  review_interval: 30m\n":            "below 1h0m0s",
+		"review:\n  review_count: 5\n  review_interval: 0s\n":              "not positive",
+		"review:\n  review_count: 5\n  review_interval: 2h\n  quiet: 0m\n": "not positive",
+	} {
+		_, err := Load(writeConfig(t, reviewed+budget))
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("%q: Load() = %v, want error containing %q", budget, err, wantErr)
 		}
 	}
 }

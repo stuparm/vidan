@@ -66,6 +66,15 @@ type Entry struct {
 	// LastActivity is the latest of: opened, a push, ready for review, a
 	// review request, reopened, a review dismissed.
 	LastActivity time.Time
+	// Head is the head SHA of the latest recorded push, or empty while the
+	// first one waits for its push (the pull request's head without a
+	// recorded push is not reviewable yet). HeadEventID is the journal ID of
+	// the pr.head_changed event that recorded it.
+	Head        string
+	HeadEventID string
+	// LastPush is when the head last changed: the latest of the pull
+	// request's creation and its recorded pushes.
+	LastPush time.Time
 	// Reason is empty for a pull request that waits.
 	Reason Reason
 	// Verdict is the review that ended the wait, when Reason is Reviewed.
@@ -130,7 +139,10 @@ func Build(events []event.Event, rules Rules, me string, now time.Time) (Queue, 
 		if !p.discovered {
 			continue
 		}
-		e := Entry{Repo: p.repo, PR: p.number, Title: p.title, Author: p.author, URL: p.url, LastActivity: p.lastActivity}
+		e := Entry{
+			Repo: p.repo, PR: p.number, Title: p.title, Author: p.author, URL: p.url,
+			LastActivity: p.lastActivity, Head: p.head, HeadEventID: p.headEventID, LastPush: p.lastPush,
+		}
 		r := repos[strings.ToLower(p.repo)]
 		switch {
 		case !p.open:
@@ -179,6 +191,9 @@ type pull struct {
 	open, draft        bool
 	lastActivity       time.Time
 
+	head, headEventID string
+	lastPush          time.Time
+
 	requests   []request
 	reviews    []*review
 	dismissals []dismissal
@@ -226,6 +241,11 @@ func (p *pull) apply(e event.Event) error {
 		p.title, p.author, p.url = d.Title, d.Author, d.URL
 		p.open, p.draft = d.State == "open", d.Draft
 		p.touch(d.CreatedAt)
+		// Discovery is recorded after a pull request's earlier pushes are,
+		// so its creation only raises the last push.
+		if d.CreatedAt.After(p.lastPush) {
+			p.lastPush = d.CreatedAt
+		}
 	case event.TypeClosed, event.TypeMerged:
 		p.open = false
 	case event.TypeReopened:
@@ -250,8 +270,15 @@ func (p *pull) apply(e event.Event) error {
 		if err := json.Unmarshal(e.Data, &h); err != nil {
 			return err
 		}
-		// The first head of a pull request whose pushes cannot be read is
-		// stamped with when vidan first saw it, which says nothing about
+		// Events are applied in time order, so the last one names the head.
+		// An observed time is when vidan first saw the head, a bound on the
+		// push that is late but never early: it counts for the quiet period.
+		p.head, p.headEventID = h.After, e.ID
+		if e.OccurredAt.After(p.lastPush) {
+			p.lastPush = e.OccurredAt
+		}
+		// But the first head of a pull request whose pushes cannot be read
+		// is stamped with when vidan first saw it, which says nothing about
 		// the pull request's activity.
 		if h.Before != "" || h.TimeSource != event.TimeSourceObserved {
 			p.touch(e.OccurredAt)

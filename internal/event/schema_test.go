@@ -10,6 +10,7 @@ func TestSchemaVersion(t *testing.T) {
 		TypeReadyForReview: 1, TypeMerged: 1, TypeClosed: 1, TypeReopened: 1, TypeBaseChanged: 1,
 		TypeBaseForcePushed: 1, TypeReviewSubmitted: 2, TypeReviewDismissed: 1,
 		TypeHeadChanged: 1, TypeMergeabilityChanged: 1, TypeCIChanged: 1,
+		TypeRunStarted: 1, TypeRunFinished: 1,
 	}
 	for typ, v := range want {
 		if got := SchemaVersion(typ); got != v {

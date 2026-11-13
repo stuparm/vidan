@@ -93,7 +93,13 @@ func (j *journal) dismissed(id int64, author string, when time.Time) *journal {
 }
 
 func (j *journal) pushed(before string, when time.Time, source string) *journal {
-	return j.add(event.TypeHeadChanged, when, "alice", event.HeadChanged{Before: before, After: "h2", TimeSource: source})
+	return j.pushedTo(before, "h2", when, source)
+}
+
+func (j *journal) pushedTo(before, after string, when time.Time, source string) *journal {
+	j.add(event.TypeHeadChanged, when, "alice", event.HeadChanged{Before: before, After: after, TimeSource: source})
+	j.events[len(j.events)-1].ID = "ev-" + after
+	return j
 }
 
 func (j *journal) build(r Rules, me string) Queue {
@@ -293,4 +299,40 @@ func TestMalformedPayload(t *testing.T) {
 	if _, err := Build(j.events, rules(), "me", now); err == nil {
 		t.Error("a malformed payload is not reported")
 	}
+}
+
+func TestHeadAndLastPush(t *testing.T) {
+	t.Run("discovered after its pushes", func(t *testing.T) {
+		// Opened at hour 10 from a branch pushed at hours 5 and 8; vidan
+		// discovers it at hour 40 and then records the pushes.
+		j := newJournal(t)
+		j.add(event.TypePRDiscovered, at(40), "alice", event.PRDiscovered{Author: "alice", State: "open", CreatedAt: at(10)})
+		j.pushedTo("", "h1", at(5), event.TimeSourceActivity).pushedTo("h1", "h2", at(8), event.TimeSourceActivity)
+		e := j.stand(rules())
+		if e.Head != "h2" || e.HeadEventID != "ev-h2" || !e.LastPush.Equal(at(10)) {
+			t.Errorf("head %s (%s), last push %v; want h2 and the creation at hour 10", e.Head, e.HeadEventID, e.LastPush)
+		}
+	})
+	t.Run("a push after creation", func(t *testing.T) {
+		j := newJournal(t)
+		j.discovered("alice", at(10)).pushedTo("", "h1", at(5), event.TimeSourceActivity).pushedTo("h1", "h2", at(50), event.TimeSourceActivity)
+		if e := j.stand(rules()); e.Head != "h2" || !e.LastPush.Equal(at(50)) {
+			t.Errorf("head %s, last push %v; want h2 at hour 50", e.Head, e.LastPush)
+		}
+	})
+	t.Run("no push recorded yet", func(t *testing.T) {
+		j := newJournal(t)
+		j.discovered("alice", at(50))
+		if e := j.stand(rules()); e.Head != "" {
+			t.Errorf("head %q; want none until its push is recorded", e.Head)
+		}
+	})
+	t.Run("an observed first head counts for the last push", func(t *testing.T) {
+		j := newJournal(t)
+		j.discovered("alice", at(10)).pushedTo("", "h1", at(60), event.TimeSourceObserved)
+		e := j.stand(rules())
+		if e.Head != "h1" || !e.LastPush.Equal(at(60)) || !e.LastActivity.Equal(at(10)) {
+			t.Errorf("head %s, last push %v, activity %v; want h1, push at 60, activity still at 10", e.Head, e.LastPush, e.LastActivity)
+		}
+	})
 }

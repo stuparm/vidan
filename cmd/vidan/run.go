@@ -15,6 +15,7 @@ import (
 	"github.com/stuparm/vidan/internal/github"
 	"github.com/stuparm/vidan/internal/journal"
 	"github.com/stuparm/vidan/internal/poller"
+	"github.com/stuparm/vidan/internal/scheduler"
 )
 
 // runDaemon watches GitHub until it receives SIGINT or SIGTERM. Discovery
@@ -22,7 +23,7 @@ import (
 // separate rate-limit budgets, so a rate limit delays only its own activity.
 func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
-	once := flags.Bool("once", false, "run one discovery and one tracking pass, then exit")
+	once := flags.Bool("once", false, "run one discovery pass, one tracking pass and one review tick, then exit")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -67,18 +68,62 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 
 	// The account the token belongs to is kept in the journal, so that the
 	// review queue knows who "@me" is. Until it is read, discovery retries.
-	viewerKnown := false
+	var me string
 	recordViewer := func() error {
-		if viewerKnown {
+		if me != "" {
 			return nil
 		}
 		v, err := p.RecordViewer(ctx)
 		if err != nil {
 			return err
 		}
-		viewerKnown = true
-		log.Info("watching GitHub as", "login", v.Login)
+		me = v.Login
+		log.Info("watching GitHub as", "login", me)
 		return nil
+	}
+
+	// The scheduler reviews waiting pull requests within the review budget.
+	// It runs after a tracking pass, so that it decides on fresh events.
+	var sched *scheduler.Scheduler
+	if cfg.GitHub.Reviewed() && cfg.Review.ReviewCount != nil {
+		count := *cfg.Review.ReviewCount
+		if count == config.Unlimited {
+			count = scheduler.Unlimited
+		}
+		sched = scheduler.New(j, scheduler.Noop{}, scheduler.Settings{
+			Budget: scheduler.Budget{Count: count, Interval: time.Duration(cfg.Review.ReviewInterval)},
+			Quiet:  time.Duration(cfg.Review.Quiet),
+			Start:  gh.Now(),
+		}, map[string]string{"vidan": version}, gh.Now, log)
+		if err := scheduler.SaveSettings(ctx, j, sched.Settings()); err != nil {
+			return err
+		}
+		s := sched.Settings()
+		log.Info("reviews scheduled", "reviewer", s.Reviewer, "review_count", s.Budget.Count,
+			"review_interval", cfg.Review.ReviewInterval.String(), "quiet", cfg.Review.Quiet.String())
+	}
+	// tick runs the scheduler once, unless what it would decide on is stale
+	// or incomplete.
+	tick := func(tracked error) error {
+		switch {
+		case sched == nil:
+			return nil
+		case tracked != nil:
+			log.Warn("review tick skipped: the tracking pass failed")
+			return nil
+		case me == "":
+			log.Warn("review tick skipped: the GitHub account is not known yet")
+			return nil
+		}
+		res, err := sched.Tick(ctx, queueRules(cfg, me), me)
+		if res.Abandoned > 0 {
+			log.Warn("open review runs finished as abandoned", "runs", res.Abandoned)
+		}
+		if r := res.Run; r != nil {
+			log.Info("review run", "pr", fmt.Sprintf("%s#%d", r.Repo, r.PR), "head", r.Head, "reviewer", r.Reviewer,
+				"status", res.Status, "runs_in_interval", res.Plan.RunsInInterval+1, "review_count", sched.Settings().Budget.Count)
+		}
+		return err
 	}
 
 	if *once {
@@ -94,11 +139,14 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		} else {
 			log.Info("discovery pass", "found", discovered.Found, "new", discovered.New)
 		}
-		tracked, err := p.Track(ctx)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("tracking pass (tracked %d, events %d): %w", tracked.Tracked, tracked.Events, err))
+		tracked, trackErr := p.Track(ctx)
+		if trackErr != nil {
+			errs = append(errs, fmt.Errorf("tracking pass (tracked %d, events %d): %w", tracked.Tracked, tracked.Events, trackErr))
 		} else {
 			logTracking(log, tracked)
+		}
+		if err := tick(trackErr); err != nil {
+			errs = append(errs, fmt.Errorf("review tick: %w", err))
 		}
 		return errors.Join(errs...)
 	}
@@ -137,6 +185,12 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 				logTracking(log, res)
 			}
 			nextTrack = time.Now().Add(delay(cfg.GitHub.TrackEvery, err))
+			if tickErr := tick(err); tickErr != nil {
+				if ctx.Err() != nil {
+					return stopped()
+				}
+				log.Error("review tick failed", "err", tickErr)
+			}
 		}
 
 		next := nextDiscover
