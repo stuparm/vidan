@@ -92,6 +92,8 @@ type TrackResult struct {
 	Tracked int // open pull requests read
 	Events  int // events recorded
 	Closed  int // pull requests no longer tracked: merged, closed or gone
+	// Open pull requests not read because their repository is not watched.
+	Unwatched int
 	// GraphQL points spent, and the budget left after the pass.
 	Cost, Remaining int
 }
@@ -100,26 +102,34 @@ type TrackResult struct {
 // new, and stops tracking the ones that were merged, closed or deleted. Each
 // pull request's events and its advanced cursor are written together. A
 // failing batch does not stop the others, but a rate limit stops the pass.
+//
+// A pull request of a repository that is not watched is skipped and its
+// cursor left as it is, so that watching the repository again resumes where
+// tracking stopped.
 func (p *Poller) Track(ctx context.Context) (TrackResult, error) {
 	cursors, err := p.journal.Cursors(ctx, trackPrefix)
 	if err != nil {
 		return TrackResult{}, err
 	}
-	var open []tracking
+	var (
+		res  TrackResult
+		errs []error
+		open []tracking
+	)
 	for _, c := range cursors {
 		var t tracking
 		if err := json.Unmarshal([]byte(c.Value), &t); err != nil {
 			return TrackResult{}, fmt.Errorf("tracking %s: %w", c.Key, err)
 		}
-		if t.Open {
+		switch {
+		case !t.Open:
+		case !p.watches(t.Repo):
+			res.Unwatched++
+		default:
 			open = append(open, t)
 		}
 	}
 
-	var (
-		res  TrackResult
-		errs []error
-	)
 	for start := 0; start < len(open); start += github.MaxTimelinesPerQuery {
 		batch := open[start:min(start+github.MaxTimelinesPerQuery, len(open))]
 		reqs := make([]github.TimelineRequest, len(batch))

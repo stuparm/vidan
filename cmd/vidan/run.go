@@ -52,9 +52,14 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 	}
 	defer j.Close()
 
+	var repos []poller.Repo
+	for _, name := range cfg.GitHub.RepoNames() {
+		repos = append(repos, poller.Repo{Name: name, Queries: cfg.GitHub.Repos[name].Discover})
+	}
 	gh := github.NewClient(github.DefaultAPIURL, token, "vidan/"+version)
-	p := poller.New(gh, j, cfg.GitHub.Discover, log)
-	log.Info("vidan started", "config", cfgPath, "journal", journalPath, "queries", len(cfg.GitHub.Discover),
+	p := poller.New(gh, j, repos, log)
+	log.Info("vidan started", "config", cfgPath, "journal", journalPath,
+		"repos", len(repos), "queries", cfg.GitHub.Queries(),
 		"discover_every", cfg.GitHub.DiscoverEvery.String(), "track_every", cfg.GitHub.TrackEvery.String())
 
 	if *once {
@@ -132,5 +137,5 @@ func delay(every time.Duration, err error) time.Duration {
 
 func logTracking(log *slog.Logger, res poller.TrackResult) {
 	log.Info("tracking pass", "tracked", res.Tracked, "events", res.Events, "closed", res.Closed,
-		"graphql_cost", res.Cost, "graphql_remaining", res.Remaining)
+		"unwatched", res.Unwatched, "graphql_cost", res.Cost, "graphql_remaining", res.Remaining)
 }

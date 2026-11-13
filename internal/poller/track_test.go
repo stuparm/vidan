@@ -314,3 +314,101 @@ func TestTrackingCursorRoundTrip(t *testing.T) {
 		t.Errorf("zero since encodes as %s, want it omitted: %s", zero.Value, want)
 	}
 }
+
+func TestTrackSkipsUnwatchedRepositories(t *testing.T) {
+	ctx := context.Background()
+	api, web := nodeID("acme/api", 7), nodeID("acme/web", 3)
+	gh := &fakeGitHub{
+		results: map[string][]github.SearchItem{"mine": {item("acme/api", 7), item("acme/web", 3)}},
+		timelines: map[string]github.Timeline{web: {Found: true, State: "OPEN", Items: []github.TimelineItem{
+			{Typename: github.ItemReadyForReview, ID: "RFR_1", CreatedAt: at(10), Actor: &github.Account{Login: "bob"}},
+		}}},
+	}
+	j := openJournal(t)
+	both := watch(gh, j, repo("acme/api", "mine"), repo("acme/web", "mine"))
+	if _, err := both.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := both.Track(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cursor := func() string {
+		t.Helper()
+		v, ok, err := j.Cursor(ctx, trackKey(event.Subject{Repo: "acme/web", PR: 3}))
+		if err != nil || !ok {
+			t.Fatalf("cursor of acme/web#3: ok=%v err=%v", ok, err)
+		}
+		return v
+	}
+	before := cursor()
+
+	// acme/web is removed from the configuration: its pull request is not read.
+	gh.timelineCalls = nil
+	res, err := watch(gh, j, repo("acme/api", "mine")).Track(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Tracked != 1 || res.Unwatched != 1 {
+		t.Errorf("result = %+v, want 1 tracked, 1 unwatched", res)
+	}
+	if len(gh.timelineCalls) != 1 || len(gh.timelineCalls[0]) != 1 || gh.timelineCalls[0][0].NodeID != api {
+		t.Errorf("read %v, want only acme/api#7", gh.timelineCalls)
+	}
+	if after := cursor(); after != before {
+		t.Errorf("cursor of the unwatched pull request changed:\n %s\nto\n %s", before, after)
+	}
+
+	// Watched again, it is read from where tracking stopped.
+	gh.timelineCalls = nil
+	if _, err := both.Track(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var since time.Time
+	for _, r := range gh.timelineCalls[0] {
+		if r.NodeID == web {
+			since = r.Since
+		}
+	}
+	if want := at(10).Add(-trackOverlap); !since.Equal(want) {
+		t.Errorf("acme/web#3 read since %v, want %v", since, want)
+	}
+}
+
+func TestTrackBatchesOnlyWatchedPullRequests(t *testing.T) {
+	ctx := context.Background()
+	n := github.MaxTimelinesPerQuery + 5
+	gh := &fakeGitHub{timelines: make(map[string]github.Timeline)}
+	var items []github.SearchItem
+	for i := 1; i <= n; i++ {
+		// Interleave the repositories, each pull request with an item of its own time.
+		for _, repo := range []string{"acme/api", "acme/web"} {
+			items = append(items, item(repo, i))
+			gh.timelines[nodeID(repo, i)] = github.Timeline{Found: true, State: "OPEN", Items: []github.TimelineItem{
+				{Typename: github.ItemReadyForReview, ID: fmt.Sprintf("RFR_%s_%d", repo, i), CreatedAt: at(i), Actor: &github.Account{Login: "bob"}},
+			}}
+		}
+	}
+	gh.results = map[string][]github.SearchItem{"mine": items}
+	j := openJournal(t)
+	if _, err := watch(gh, j, repo("acme/api", "mine"), repo("acme/web", "mine")).Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	p := watch(gh, j, repo("acme/api", "mine"))
+	res, err := p.Track(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Tracked != n || res.Unwatched != n {
+		t.Errorf("result = %+v, want %d tracked and %d unwatched", res, n, n)
+	}
+	if len(gh.timelineCalls) != 2 || len(gh.timelineCalls[0]) != github.MaxTimelinesPerQuery || len(gh.timelineCalls[1]) != 5 {
+		t.Errorf("batches = %v, want only acme/api in full batches", batchSizes(gh.timelineCalls))
+	}
+	// Each timeline was recorded for its own pull request.
+	for i := 1; i <= n; i++ {
+		if got, want := trackingOf(t, p, "acme/api", i).Since, at(i).Add(-trackOverlap); !got.Equal(want) {
+			t.Errorf("acme/api#%d since %v, want %v", i, got, want)
+		}
+	}
+}

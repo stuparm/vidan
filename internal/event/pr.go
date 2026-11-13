@@ -50,7 +50,7 @@ type PRDiscovered struct {
 	// deleted.
 	HeadRepo  string    `json:"head_repo,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
-	Query     string    `json:"query"` // the discovery query that found it first
+	Query     string    `json:"query"` // the discovery query that found it first, as sent to GitHub
 }
 
 // Reviewer is who a review was requested from.

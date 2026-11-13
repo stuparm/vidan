@@ -2,13 +2,24 @@
 # $VIDAN_CONFIG at your copy.
 
 github:
-  # GitHub search queries. vidan records every pull request they return.
-  # A pull request leaves `user-review-requested:@me` once you have reviewed
-  # it; vidan keeps what it already recorded.
-  discover:
-    - "is:pr is:open user-review-requested:@me"
-    - "is:pr is:open team-review-requested:acme/core"
-  # How often the queries run: at least 1m, 5m when unset.
+  # The repositories vidan watches, each with the GitHub search queries that
+  # find its pull requests. vidan adds the repository's repo: qualifier to
+  # every query, so a query names no repo:, org: or user: itself. Pull
+  # requests of repositories not listed here are neither discovered nor
+  # tracked. A pull request leaves `user-review-requested:@me` once you have
+  # reviewed it; vidan keeps what it already recorded.
+  repos:
+    acme/api:
+      discover:
+        - "is:pr is:open user-review-requested:@me"
+        - "is:pr is:open team-review-requested:acme/core"
+    acme/web:
+      discover:
+        - "is:pr is:open user-review-requested:@me"
+        - "is:pr is:open team-review-requested:acme/frontend"
+  # How often the queries run: at least 1m, 5m when unset. Each query is one
+  # search request, and GitHub allows 30 a minute, so all repositories
+  # together may have at most 30 queries.
   discover_every: 5m
   # How often the timelines of open pull requests are read: at least 30s,
   # 1m when unset. Each pass costs about one GraphQL point per 25 pull requests.

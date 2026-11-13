@@ -4,6 +4,19 @@ Once a pull request is discovered (see [discovery](discovery.md)), `vidan run`
 reads its timeline every `track_every` (default `1m`) and records what changed
 as events, until the pull request is merged, closed or deleted.
 
+Only pull requests of the repositories listed in `github.repos` are read.
+When a repository is removed from the list, its open pull requests are skipped
+and their tracking state is left as it was; each pass logs how many were
+skipped as `unwatched`. When the repository is listed again, tracking resumes
+where it stopped:
+
+- timeline items and reviews from the pause are recorded with GitHub's times
+  (reviews: the latest 50 of a pull request);
+- pushes from the pause are recorded one by one with their times, as long as
+  they are among the latest 100 pushes of the branch;
+- mergeability and checks are recorded as they are at resumption: their
+  changes during the pause are not seen.
+
 ## What is recorded
 
 | Event | When | Payload |

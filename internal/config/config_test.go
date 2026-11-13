@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,17 +21,29 @@ func writeConfig(t *testing.T, content string) string {
 func TestLoad(t *testing.T) {
 	c, err := Load(writeConfig(t, `
 github:
-  discover:
-    - "is:pr is:open user-review-requested:@me"
-    - "is:pr is:open team-review-requested:acme/core"
+  repos:
+    acme/web:
+      discover:
+        - "is:pr is:open user-review-requested:@me"
+    acme/api:
+      discover:
+        - "is:pr is:open user-review-requested:@me"
+        - "is:pr is:open team-review-requested:acme/core"
   discover_every: 2m30s
   track_every: 45s
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.GitHub.Discover) != 2 || c.GitHub.Discover[1] != "is:pr is:open team-review-requested:acme/core" {
-		t.Errorf("discover = %q", c.GitHub.Discover)
+	if got := strings.Join(c.GitHub.RepoNames(), ","); got != "acme/api,acme/web" {
+		t.Errorf("RepoNames() = %s, want sorted acme/api,acme/web", got)
+	}
+	api := c.GitHub.Repos["acme/api"].Discover
+	if len(api) != 2 || api[1] != "is:pr is:open team-review-requested:acme/core" {
+		t.Errorf("acme/api discover = %q", api)
+	}
+	if c.GitHub.Queries() != 3 {
+		t.Errorf("Queries() = %d, want 3", c.GitHub.Queries())
 	}
 	if c.GitHub.DiscoverEvery != 150*time.Second {
 		t.Errorf("discover_every = %s, want 2m30s", c.GitHub.DiscoverEvery)
@@ -41,7 +54,7 @@ github:
 }
 
 func TestLoadDefaults(t *testing.T) {
-	c, err := Load(writeConfig(t, "github:\n  discover: [\"is:pr review-requested:@me\"]\n"))
+	c, err := Load(writeConfig(t, "github:\n  repos:\n    acme/api:\n      discover: [\"is:pr review-requested:@me\"]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,17 +63,48 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+// repos returns a github.repos block with n repositories of one query each.
+func repos(n int) string {
+	var b strings.Builder
+	b.WriteString("github:\n  repos:\n")
+	for i := range n {
+		fmt.Fprintf(&b, "    acme/r%d:\n      discover: [\"q\"]\n", i)
+	}
+	return b.String()
+}
+
+func TestLoadQueryLimit(t *testing.T) {
+	if _, err := Load(writeConfig(t, repos(30))); err != nil {
+		t.Errorf("30 queries: %v", err)
+	}
+	_, err := Load(writeConfig(t, repos(31)))
+	if err == nil || !strings.Contains(err.Error(), "github.repos has 31 queries") {
+		t.Errorf("31 queries: Load() = %v", err)
+	}
+}
+
 func TestLoadErrors(t *testing.T) {
+	const api = "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n"
 	tests := []struct {
 		name, content, wantErr string
 	}{
-		{"unknown key", "github:\n  discover: [\"q\"]\n  discovr_every: 1m\n", "discovr_every"},
-		{"no queries", "github:\n  discover: []\n", "lists no queries"},
-		{"empty file", "", "lists no queries"},
-		{"blank query", "github:\n  discover: [\"q\", \"  \"]\n", "discover[1] is empty"},
-		{"too often", "github:\n  discover: [\"q\"]\n  discover_every: 30s\n", "below 1m0s"},
-		{"tracking too often", "github:\n  discover: [\"q\"]\n  track_every: 10s\n", "track_every 10s is below 30s"},
-		{"not a duration", "github:\n  discover: [\"q\"]\n  discover_every: often\n", "often"},
+		{"unknown key", api + "  discovr_every: 1m\n", "discovr_every"},
+		{"unknown key in a repository", "github:\n  repos:\n    acme/api:\n      discovr: [\"q\"]\n", "discovr"},
+		{"removed discover list", "github:\n  discover:\n    - \"q\"\n", "line 3: github.discover was removed"},
+		{"removed discover, null", "github:\n  discover:\n", "github.discover was removed"},
+		{"no repositories", "github:\n  repos: {}\n", "lists no repositories"},
+		{"empty file", "", "lists no repositories"},
+		{"owner only", "github:\n  repos:\n    acme:\n      discover: [\"q\"]\n", `"acme" is not owner/name`},
+		{"wildcard", "github:\n  repos:\n    acme/*:\n      discover: [\"q\"]\n", `"acme/*" is not owner/name`},
+		{"too deep", "github:\n  repos:\n    a/b/c:\n      discover: [\"q\"]\n", `"a/b/c" is not owner/name`},
+		{"same repository twice", api + "    Acme/API:\n      discover: [\"q\"]\n", `lists "Acme/API" and "acme/api"`},
+		{"repository without queries", "github:\n  repos:\n    acme/api:\n", "github.repos[acme/api].discover lists no queries"},
+		{"blank query", "github:\n  repos:\n    acme/api:\n      discover: [\"q\", \"  \"]\n", "github.repos[acme/api].discover[1] is empty"},
+		{"own repo qualifier", "github:\n  repos:\n    acme/api:\n      discover: [\"is:pr Repo:acme/web\"]\n", "discover[0] has its own repo: qualifier"},
+		{"own org exclusion", "github:\n  repos:\n    acme/api:\n      discover: [\"is:pr -org:acme\"]\n", "discover[0] has its own org: qualifier"},
+		{"too often", api + "  discover_every: 30s\n", "below 1m0s"},
+		{"tracking too often", api + "  track_every: 10s\n", "track_every 10s is below 30s"},
+		{"not a duration", api + "  discover_every: often\n", "often"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -72,6 +116,15 @@ func TestLoadErrors(t *testing.T) {
 	}
 	if _, err := Load(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
 		t.Error("Load of a missing file succeeded")
+	}
+}
+
+func TestLoadRemovedDiscoverAlone(t *testing.T) {
+	// The old key says where its queries go; it does not also complain that
+	// no repositories are listed.
+	_, err := Load(writeConfig(t, "github:\n  discover: [\"q\"]\n"))
+	if err == nil || strings.Contains(err.Error(), "lists no repositories") {
+		t.Errorf("Load() = %v, want only the removed-key error", err)
 	}
 }
 

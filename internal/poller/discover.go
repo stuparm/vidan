@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/stuparm/vidan/internal/event"
@@ -23,19 +25,46 @@ type GitHub interface {
 	Now() time.Time
 }
 
-// Poller reads GitHub and appends what it finds to the journal.
-type Poller struct {
-	gh      GitHub
-	journal *journal.Journal
-	queries []string
-	log     *slog.Logger
+// Repo is a repository the poller watches, with the search queries that
+// discover its pull requests.
+type Repo struct {
+	Name    string   // owner/name
+	Queries []string // search queries, without a repo qualifier
 }
 
-// New returns a poller that discovers pull requests with the given search
-// queries.
-func New(gh GitHub, j *journal.Journal, queries []string, log *slog.Logger) *Poller {
-	return &Poller{gh: gh, journal: j, queries: queries, log: log}
+// search is one discovery query as sent to GitHub, and the repository its
+// repo: qualifier limits it to.
+type search struct {
+	repo, query string
 }
+
+// Poller reads GitHub and appends what it finds to the journal.
+type Poller struct {
+	gh       GitHub
+	journal  *journal.Journal
+	searches []search
+	watched  map[string]bool // by lower-case owner/name
+	log      *slog.Logger
+}
+
+// New returns a poller that watches the given repositories: it discovers
+// their pull requests with their queries, each limited to its repository by
+// an added repo: qualifier, and tracks only pull requests of these
+// repositories.
+func New(gh GitHub, j *journal.Journal, repos []Repo, log *slog.Logger) *Poller {
+	p := &Poller{gh: gh, journal: j, watched: make(map[string]bool), log: log}
+	for _, r := range repos {
+		p.watched[strings.ToLower(r.Name)] = true
+		for _, q := range r.Queries {
+			p.searches = append(p.searches, search{repo: r.Name, query: q + " repo:" + r.Name})
+		}
+	}
+	return p
+}
+
+// watches reports whether repo is a watched repository. GitHub compares
+// repository names without regard to case, and so does vidan.
+func (p *Poller) watches(repo string) bool { return p.watched[strings.ToLower(repo)] }
 
 // DiscoverResult summarizes one discovery pass.
 type DiscoverResult struct {
@@ -44,19 +73,20 @@ type DiscoverResult struct {
 }
 
 // Discover runs every query once and records a pr.discovered event for each
-// pull request not seen before, which also starts tracking it. A failing query
-// does not stop the others, but a rate limit stops the pass: the returned
-// error then tells how long to wait (see github.RateLimitWait).
+// pull request not seen before, which also starts tracking it. A pull request
+// of a repository other than the one the query is limited to is skipped. A
+// failing query does not stop the others, but a rate limit stops the pass:
+// the returned error then tells how long to wait (see github.RateLimitWait).
 func (p *Poller) Discover(ctx context.Context) (DiscoverResult, error) {
 	var (
 		res  DiscoverResult
 		errs []error
 		seen = make(map[event.Subject]bool)
 	)
-	for _, query := range p.queries {
-		found, err := p.gh.SearchPullRequests(ctx, query)
+	for _, s := range p.searches {
+		found, err := p.gh.SearchPullRequests(ctx, s.query)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("query %q: %w", query, err))
+			errs = append(errs, fmt.Errorf("query %q: %w", s.query, err))
 			if _, limited := github.RateLimitWait(err); limited {
 				break
 			}
@@ -64,10 +94,19 @@ func (p *Poller) Discover(ctx context.Context) (DiscoverResult, error) {
 		}
 		if found.Incomplete || found.Total > len(found.Items) {
 			p.log.Warn("discovery query returned a partial result",
-				"query", query, "total", found.Total, "returned", len(found.Items), "incomplete", found.Incomplete)
+				"query", s.query, "total", found.Total, "returned", len(found.Items), "incomplete", found.Incomplete)
 		}
 
-		for _, item := range found.Items {
+		// The repo: qualifier should keep other repositories out; a renamed
+		// repository, or a query that widens the search, can let them in.
+		items := slices.DeleteFunc(slices.Clone(found.Items), func(item github.SearchItem) bool {
+			return !strings.EqualFold(item.Repo, s.repo)
+		})
+		if skipped := len(found.Items) - len(items); skipped > 0 {
+			p.log.Warn("discovery query returned pull requests of other repositories; skipped",
+				"query", s.query, "skipped", skipped)
+		}
+		for _, item := range items {
 			subject := event.Subject{Repo: item.Repo, PR: item.Number}
 			if seen[subject] {
 				continue
@@ -75,7 +114,7 @@ func (p *Poller) Discover(ctx context.Context) (DiscoverResult, error) {
 			seen[subject] = true
 			res.Found++
 
-			isNew, err := p.discover(ctx, subject, item, query)
+			isNew, err := p.discover(ctx, subject, item, s.query)
 			if err != nil {
 				errs = append(errs, err)
 				if _, limited := github.RateLimitWait(err); limited {

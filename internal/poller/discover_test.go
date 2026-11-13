@@ -8,6 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,12 +20,17 @@ import (
 
 var githubNow = time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 
-// fakeGitHub answers searches from a fixed table, counts pull request
+// fakeGitHub answers searches from fixed tables, counts pull request
 // fetches, and serves timelines by node id.
 type fakeGitHub struct {
+	// results and failures are keyed by the query without its repo:
+	// qualifier; like GitHub, the fake returns only the items of that
+	// repository. raw is keyed by the query as sent and returned as it is.
 	results  map[string][]github.SearchItem
-	failures map[string]error // per query
-	pulls    map[string]int   // fetches per "owner/name#number"
+	failures map[string]error
+	raw      map[string][]github.SearchItem
+	searches []string       // every query sent, in order
+	pulls    map[string]int // fetches per "owner/name#number"
 
 	timelines     map[string]github.Timeline // by node id; missing means an empty open timeline
 	timelineErr   error
@@ -62,10 +69,23 @@ func (f *fakeGitHub) Timelines(_ context.Context, reqs []github.TimelineRequest)
 }
 
 func (f *fakeGitHub) SearchPullRequests(_ context.Context, query string) (github.SearchResult, error) {
-	if err := f.failures[query]; err != nil {
+	f.searches = append(f.searches, query)
+	if items, ok := f.raw[query]; ok {
+		return github.SearchResult{Total: len(items), Items: items}, nil
+	}
+	base, repo, ok := strings.Cut(query, " repo:")
+	if !ok || repo == "" || strings.Contains(repo, " ") {
+		return github.SearchResult{}, fmt.Errorf("fake: query %q does not end with a repo: qualifier", query)
+	}
+	if err := f.failures[base]; err != nil {
 		return github.SearchResult{}, err
 	}
-	items := f.results[query]
+	var items []github.SearchItem
+	for _, it := range f.results[base] {
+		if strings.EqualFold(it.Repo, repo) {
+			items = append(items, it)
+		}
+	}
 	return github.SearchResult{Total: len(items), Items: items}, nil
 }
 
@@ -97,17 +117,32 @@ func item(repo string, number int) github.SearchItem {
 	return github.SearchItem{NodeID: nodeID(repo, number), Repo: repo, Number: number, State: "open"}
 }
 
-func newPoller(t *testing.T, gh *fakeGitHub, queries ...string) (*Poller, *journal.Journal) {
+func openJournal(t *testing.T) *journal.Journal {
 	t.Helper()
-	if gh.pulls == nil {
-		gh.pulls = make(map[string]int)
-	}
 	j, err := journal.Open(context.Background(), filepath.Join(t.TempDir(), "vidan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { j.Close() })
-	return New(gh, j, queries, slog.New(slog.NewTextHandler(io.Discard, nil))), j
+	return j
+}
+
+// watch returns a poller on j that watches repos.
+func watch(gh *fakeGitHub, j *journal.Journal, repos ...Repo) *Poller {
+	if gh.pulls == nil {
+		gh.pulls = make(map[string]int)
+	}
+	return New(gh, j, repos, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func repo(name string, queries ...string) Repo { return Repo{Name: name, Queries: queries} }
+
+// newPoller returns a poller on a new journal that watches acme/api and
+// acme/web, each with the given queries.
+func newPoller(t *testing.T, gh *fakeGitHub, queries ...string) (*Poller, *journal.Journal) {
+	t.Helper()
+	j := openJournal(t)
+	return watch(gh, j, repo("acme/api", queries...), repo("acme/web", queries...)), j
 }
 
 func events(t *testing.T, j *journal.Journal) []event.Event {
@@ -185,7 +220,7 @@ func TestDiscoveredEvent(t *testing.T) {
 	want := event.PRDiscovered{
 		NodeID: "PR_acme/api_7", Title: "Add cache", Author: "alice", URL: "https://github.com/acme/api/pull/7",
 		State: "open", BaseRef: "main", BaseSHA: "base1", HeadRef: "cache", HeadSHA: "head1",
-		HeadRepo: "alice/api", CreatedAt: githubNow.Add(-time.Hour), Query: "mine",
+		HeadRepo: "alice/api", CreatedAt: githubNow.Add(-time.Hour), Query: "mine repo:acme/api",
 	}
 	if !got.CreatedAt.Equal(want.CreatedAt) {
 		t.Errorf("created_at = %v, want %v", got.CreatedAt, want.CreatedAt)
@@ -226,5 +261,94 @@ func TestRateLimitStopsThePass(t *testing.T) {
 	}
 	if res.Found != 0 {
 		t.Errorf("found = %d, want 0: the pass should stop at the rate limit", res.Found)
+	}
+}
+
+func TestDiscoverLimitsQueriesToTheirRepository(t *testing.T) {
+	gh := &fakeGitHub{}
+	p := watch(gh, openJournal(t),
+		repo("acme/api", "mine", "team-core"),
+		repo("acme/web", "mine"))
+	if _, err := p.Discover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"mine repo:acme/api", "team-core repo:acme/api", "mine repo:acme/web"}
+	if !slices.Equal(gh.searches, want) {
+		t.Errorf("queries sent = %q, want %q", gh.searches, want)
+	}
+}
+
+func TestDiscoverSkipsOtherRepositories(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("not recorded", func(t *testing.T) {
+		// A search for acme/api that also returns pull requests of acme/web,
+		// which is watched, and of acme/other, which is not.
+		gh := &fakeGitHub{raw: map[string][]github.SearchItem{
+			"mine repo:acme/api": {item("acme/api", 7), item("acme/web", 3), item("acme/other", 1)},
+		}}
+		j := openJournal(t)
+		p := watch(gh, j, repo("acme/api", "mine"), repo("acme/web"))
+		res, err := p.Discover(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res != (DiscoverResult{Found: 1, New: 1}) {
+			t.Errorf("result = %+v, want only acme/api#7", res)
+		}
+		if len(gh.pulls) != 1 || gh.pulls["acme/api#7"] != 1 {
+			t.Errorf("fetched %v, want only acme/api#7", gh.pulls)
+		}
+		if evs := events(t, j); len(evs) != 1 || evs[0].Subject != (event.Subject{Repo: "acme/api", PR: 7}) {
+			t.Errorf("journal = %v, want only acme/api#7", evs)
+		}
+	})
+
+	t.Run("a known closed pull request is not tracked again", func(t *testing.T) {
+		id := nodeID("acme/web", 3)
+		gh := &fakeGitHub{
+			results:   map[string][]github.SearchItem{"mine": {item("acme/web", 3)}},
+			timelines: map[string]github.Timeline{id: {Found: true, State: "CLOSED", Items: []github.TimelineItem{{Typename: github.ItemClosed, ID: "CE_1", CreatedAt: at(10)}}}},
+		}
+		j := openJournal(t)
+		both := watch(gh, j, repo("acme/api", "mine"), repo("acme/web", "mine"))
+		if _, err := both.Discover(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := both.Track(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		// acme/web is no longer watched, and a search for acme/api returns
+		// the pull request open again.
+		gh.raw = map[string][]github.SearchItem{"mine repo:acme/api": {item("acme/web", 3)}}
+		apiOnly := watch(gh, j, repo("acme/api", "mine"))
+		if _, err := apiOnly.Discover(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if trackingOf(t, apiOnly, "acme/web", 3).Open {
+			t.Error("a pull request of an unwatched repository is tracked again")
+		}
+	})
+}
+
+func TestRepositoryNamesIgnoreCase(t *testing.T) {
+	ctx := context.Background()
+	gh := &fakeGitHub{results: map[string][]github.SearchItem{"mine": {item("acme/api", 7)}}}
+	p := watch(gh, openJournal(t), repo("Acme/Api", "mine"))
+
+	discovered, err := p.Discover(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if discovered.New != 1 {
+		t.Errorf("discovered %+v, want acme/api#7 found by the query for Acme/Api", discovered)
+	}
+	tracked, err := p.Track(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tracked.Tracked != 1 || tracked.Unwatched != 0 {
+		t.Errorf("tracked %+v, want acme/api#7 tracked as part of Acme/Api", tracked)
 	}
 }
