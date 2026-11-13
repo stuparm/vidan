@@ -61,11 +61,33 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 	log.Info("vidan started", "config", cfgPath, "journal", journalPath,
 		"repos", len(repos), "queries", cfg.GitHub.Queries(),
 		"discover_every", cfg.GitHub.DiscoverEvery.String(), "track_every", cfg.GitHub.TrackEvery.String())
+	if !cfg.GitHub.Reviewed() {
+		log.Warn("no repository has a review section: the review queue stays empty")
+	}
+
+	// The account the token belongs to is kept in the journal, so that the
+	// review queue knows who "@me" is. Until it is read, discovery retries.
+	viewerKnown := false
+	recordViewer := func() error {
+		if viewerKnown {
+			return nil
+		}
+		v, err := p.RecordViewer(ctx)
+		if err != nil {
+			return err
+		}
+		viewerKnown = true
+		log.Info("watching GitHub as", "login", v.Login)
+		return nil
+	}
 
 	if *once {
 		// One pass each, for cron or a manual check: a failed pass is the
 		// command's error, and main reports it.
 		var errs []error
+		if err := recordViewer(); err != nil {
+			errs = append(errs, err)
+		}
 		discovered, err := p.Discover(ctx)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("discovery pass (found %d, new %d): %w", discovered.Found, discovered.New, err))
@@ -90,6 +112,9 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 	nextDiscover, nextTrack := time.Now(), time.Now()
 	for {
 		if !time.Now().Before(nextDiscover) {
+			if err := recordViewer(); err != nil && ctx.Err() == nil {
+				log.Warn("reading the GitHub account failed; retrying with the next discovery pass", "err", err)
+			}
 			res, err := p.Discover(ctx)
 			if ctx.Err() != nil {
 				return stopped()

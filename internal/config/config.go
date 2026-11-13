@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,17 @@ import (
 // Config is vidan's configuration file.
 type Config struct {
 	GitHub GitHub `yaml:"github"`
+	Review Review `yaml:"review"`
+}
+
+// Review configures the review queue: which pull requests wait for a review.
+type Review struct {
+	// Window is how long a pull request may be idle, with no push, ready for
+	// review or review request, and still wait in the queue.
+	Window Span `yaml:"window"`
+	// OwnPRs puts pull requests authored by the token's user in the queue
+	// too, e.g. ones that another agent opened under the user's account.
+	OwnPRs bool `yaml:"own_prs"`
 }
 
 // GitHub configures how vidan finds and follows pull requests.
@@ -40,6 +52,69 @@ type Repo struct {
 	// user-review-requested:@me". vidan adds the repository's repo: qualifier
 	// to each, and records every pull request they return.
 	Discover []string `yaml:"discover"`
+	// Review puts the repository's pull requests in the review queue. Without
+	// it they are tracked but never queued.
+	Review *RepoReview `yaml:"review"`
+}
+
+// RepoReview configures the review queue for one repository.
+type RepoReview struct {
+	// UntilReviewedBy lists who ends a pull request's wait by approving it or
+	// requesting changes: "@me" (the token's user), a user's login as reviews
+	// show it, or a team of the repository's owner as "org/slug".
+	UntilReviewedBy []string `yaml:"until_reviewed_by"`
+}
+
+// Me stands for the token's user in UntilReviewedBy.
+const Me = "@me"
+
+// Reviewed reports whether any repository has a review section.
+func (g GitHub) Reviewed() bool {
+	for _, r := range g.Repos {
+		if r.Review != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Span is a length of time written as whole days ("14d") or as a Go duration
+// ("36h", "90m"). Days and other units do not mix: "1d12h" is an error.
+type Span time.Duration
+
+// UnmarshalYAML implements yaml.Unmarshaler. A span must be positive.
+func (s *Span) UnmarshalYAML(n *yaml.Node) error {
+	var v string
+	if err := n.Decode(&v); err != nil {
+		return err
+	}
+	var d time.Duration
+	if days, ok := strings.CutSuffix(v, "d"); ok {
+		count, err := strconv.Atoi(days)
+		if err != nil {
+			return fmt.Errorf("line %d: %q is not a number of days, such as 14d", n.Line, v)
+		}
+		d = time.Duration(count) * 24 * time.Hour
+	} else {
+		var err error
+		if d, err = time.ParseDuration(v); err != nil {
+			return fmt.Errorf("line %d: %q is neither days (14d) nor a duration (36h)", n.Line, v)
+		}
+	}
+	if d <= 0 {
+		return fmt.Errorf("line %d: %q is not positive", n.Line, v)
+	}
+	*s = Span(d)
+	return nil
+}
+
+// String writes s in days when it is whole days.
+func (s Span) String() string {
+	d := time.Duration(s)
+	if d > 0 && d%(24*time.Hour) == 0 {
+		return strconv.Itoa(int(d/(24*time.Hour))) + "d"
+	}
+	return d.String()
 }
 
 // RepoNames returns the names of the watched repositories, sorted.
@@ -74,10 +149,20 @@ const (
 	defaultTrackEvery = time.Minute
 	// Every tracking pass is charged against the GraphQL budget.
 	minTrackEvery = 30 * time.Second
+
+	defaultWindow = Span(14 * 24 * time.Hour)
 )
 
 // repoName matches "owner/name" with the characters GitHub allows in both.
 var repoName = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+
+var (
+	// userLogin matches a GitHub login as reviews show it; managed users'
+	// logins end with "_" and a short code.
+	userLogin = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	// teamName matches "org/slug".
+	teamName = regexp.MustCompile(`^([A-Za-z0-9_-]+)/([A-Za-z0-9._-]+)$`)
+)
 
 // scopeQualifiers are search qualifiers that pick repositories. vidan adds
 // repo: itself, so a query must not carry its own.
@@ -103,6 +188,9 @@ func Load(path string) (Config, error) {
 	}
 	if c.GitHub.TrackEvery == 0 {
 		c.GitHub.TrackEvery = defaultTrackEvery
+	}
+	if c.Review.Window == 0 {
+		c.Review.Window = defaultWindow
 	}
 	if err := c.validate(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
@@ -130,6 +218,8 @@ func (c Config) validate() error {
 		}
 		seen[strings.ToLower(name)] = name
 
+		errs = append(errs, validateReview(name, g.Repos[name].Review)...)
+
 		queries := g.Repos[name].Discover
 		if len(queries) == 0 {
 			errs = append(errs, fmt.Errorf("github.repos[%s].discover lists no queries", name))
@@ -153,6 +243,39 @@ func (c Config) validate() error {
 		errs = append(errs, fmt.Errorf("github.track_every %s is below %s", g.TrackEvery, minTrackEvery))
 	}
 	return errors.Join(errs...)
+}
+
+// validateReview checks the review section of the repository name.
+func validateReview(name string, r *RepoReview) []error {
+	if r == nil {
+		return nil
+	}
+	field := fmt.Sprintf("github.repos[%s].review.until_reviewed_by", name)
+	if len(r.UntilReviewedBy) == 0 {
+		return []error{fmt.Errorf("%s lists no one", field)}
+	}
+	owner, _, _ := strings.Cut(name, "/")
+	var errs []error
+	seen := make(map[string]bool)
+	for i, entry := range r.UntilReviewedBy {
+		if seen[strings.ToLower(entry)] {
+			errs = append(errs, fmt.Errorf("%s[%d]: %q is listed twice", field, i, entry))
+		}
+		seen[strings.ToLower(entry)] = true
+		switch {
+		case entry == Me:
+		case strings.HasPrefix(entry, "@"):
+			errs = append(errs, fmt.Errorf("%s[%d]: %q: write a login without @ (%s), or %s for the token's user", field, i, entry, entry[1:], Me))
+		case userLogin.MatchString(entry):
+		case teamName.MatchString(entry):
+			if org := teamName.FindStringSubmatch(entry)[1]; !strings.EqualFold(org, owner) {
+				errs = append(errs, fmt.Errorf("%s[%d]: team %q is not of %s, so it can never review its pull requests", field, i, entry, owner))
+			}
+		default:
+			errs = append(errs, fmt.Errorf("%s[%d]: %q is neither %s, a login, nor a team as org/slug", field, i, entry, Me))
+		}
+	}
+	return errs
 }
 
 // scopeQualifier returns the first qualifier of query that picks

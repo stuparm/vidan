@@ -13,6 +13,12 @@ github:
       discover:
         - "is:pr is:open user-review-requested:@me"
         - "is:pr is:open team-review-requested:acme/core"
+      # Puts the repository's pull requests in the review queue (vidan
+      # queue). A pull request waits until someone listed here approves it
+      # or requests changes: @me, a login, or a team of acme as org/slug.
+      # Without this section the repository is tracked but never queued.
+      review:
+        until_reviewed_by: ["@me", acme/core]
     acme/web:
       discover:
         - "is:pr is:open user-review-requested:@me"
@@ -24,3 +30,11 @@ github:
   # How often the timelines of open pull requests are read: at least 30s,
   # 1m when unset. Each pass costs about one GraphQL point per 25 pull requests.
   track_every: 1m
+
+# The review queue (see docs/queue.md).
+review:
+  # How long a pull request may be idle (no push, ready for review or review
+  # request) and still wait: days (14d) or a duration (36h). 14d when unset.
+  window: 14d
+  # Whether your own pull requests wait too. false when unset.
+  own_prs: false

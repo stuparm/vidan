@@ -1,0 +1,84 @@
+# The review queue
+
+`vidan queue` prints the pull requests that wait for a review, in the order
+they should be reviewed, and says for every other open pull request why it does
+not wait. It reads only the configuration and the journal: no GitHub request,
+no tokens.
+
+## Configuration
+
+A repository's pull requests wait only when the repository has a `review`
+section. See [`examples/vidan.yaml`](../examples/vidan.yaml).
+
+```yaml
+github:
+  repos:
+    acme/api:
+      discover:
+        - "is:pr is:open review-requested:@me"
+      review:
+        until_reviewed_by: ["@me", acme/core]
+    acme/web:
+      discover:
+        - "is:pr is:open user-review-requested:@me"
+      # no review section: tracked, never queued
+review:
+  window: 14d
+  own_prs: false
+```
+
+- `until_reviewed_by` lists who ends a pull request's wait by approving it or
+  requesting changes:
+  - `@me`: the account vidan watches GitHub as (the token's user);
+  - a user's login, as reviews show it (a bot without `[bot]`);
+  - a team of the repository's owner, as `org/slug`.
+- `window` is how long a pull request may be idle and still wait: whole days
+  (`14d`) or a duration (`36h`). Default `14d`.
+- `own_prs` lets your own pull requests wait too, for example ones another
+  agent opened under your account. Default `false`.
+
+## Who waits
+
+Every discovered pull request of a repository with a `review` section waits,
+unless:
+
+| Reason | When |
+|---|---|
+| closed | merged or closed (counted; `vidan queue -all` lists them) |
+| draft | it is a draft; it waits again once ready for review |
+| own pull request | its author is you and `own_prs` is off |
+| reviewed | someone in `until_reviewed_by` approved it or requested changes (see below) |
+| idle | no activity for longer than `window` |
+
+**Activity** is: opened, a push (also a force-push or a rebase), ready for
+review, a review request to anyone, reopened, a review dismissed. Comments,
+reviews and base changes are not activity.
+
+**Order:** the pull request idle the longest first.
+
+## When a review ends the wait
+
+A review ends the wait when its author is in `until_reviewed_by`, or when it
+was made on behalf of a team listed there. GitHub records a review on behalf of
+the requested teams its author belongs to; an author who reviewed a pull
+request on behalf of a team once is taken to answer for that team on that pull
+request.
+
+Only an author's latest verdict counts: their latest review that approved,
+requested changes, or was dismissed before vidan saw it. A comment is not a
+verdict and does not replace one. The verdict stops counting, and the pull
+request waits again, when:
+
+- it is dismissed, for example by a branch rule that dismisses stale
+  approvals after a push;
+- a review is requested again, at or after it, from its author or from a team
+  its author answers for.
+
+## Limits
+
+- Reviews recorded before vidan recorded teams (`review.submitted` schema
+  version 1) never count for a team.
+- A pull request GitHub no longer resolves gets no closing event; it stays
+  until it is idle longer than `window`.
+- `@me` is the account the daemon recorded when it started. Before the first
+  `vidan run` with this version, `vidan queue` says so and stops.

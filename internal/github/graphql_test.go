@@ -239,3 +239,15 @@ func TestReviewTeamsQueryShape(t *testing.T) {
 		}
 	}
 }
+
+func TestViewer(t *testing.T) {
+	c := graphQLServer(t, http.StatusOK, `{"data": {"viewer": {"login": "alice", "id": "U_1"}}}`, nil)
+	v, err := c.Viewer(context.Background())
+	if err != nil || v.Login != "alice" || v.NodeID != "U_1" {
+		t.Errorf("Viewer() = %+v, %v", v, err)
+	}
+	c = graphQLServer(t, http.StatusOK, `{"data": {"viewer": null}}`, nil)
+	if _, err := c.Viewer(context.Background()); err == nil {
+		t.Error("an answer without a viewer is accepted")
+	}
+}

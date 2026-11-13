@@ -47,6 +47,8 @@ type fakeGitHub struct {
 	reviewTeamsErr   error
 	reviewTeamsCalls [][]string
 
+	viewerErr error
+
 	now time.Time // GitHub's clock; githubNow when zero
 }
 
@@ -73,6 +75,13 @@ func (f *fakeGitHub) Timelines(_ context.Context, reqs []github.TimelineRequest)
 		out[i] = tl
 	}
 	return out, github.RateLimit{Cost: 1, Remaining: 4999}, nil
+}
+
+func (f *fakeGitHub) Viewer(context.Context) (github.Viewer, error) {
+	if f.viewerErr != nil {
+		return github.Viewer{}, f.viewerErr
+	}
+	return github.Viewer{Login: "alice", NodeID: "U_alice"}, nil
 }
 
 func (f *fakeGitHub) ReviewTeams(_ context.Context, ids []string) (map[string][]string, github.RateLimit, error) {

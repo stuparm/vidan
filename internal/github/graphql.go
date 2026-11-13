@@ -330,6 +330,30 @@ func mergeReviews(latest, opinionated []Review) []Review {
 	return latest
 }
 
+// Viewer is the account the token belongs to.
+type Viewer struct {
+	Login  string `json:"login"`
+	NodeID string `json:"id"`
+}
+
+// Viewer returns the account the token belongs to.
+func (c *Client) Viewer(ctx context.Context) (Viewer, error) {
+	data, err := c.graphQL(ctx, "query { viewer { login id } }", nil)
+	if err != nil {
+		return Viewer{}, err
+	}
+	var v Viewer
+	if raw := data.fields["viewer"]; raw != nil {
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return Viewer{}, fmt.Errorf("github: graphql: decode viewer: %w", err)
+		}
+	}
+	if v.Login == "" {
+		return Viewer{}, fmt.Errorf("github: graphql: no viewer in the answer")
+	}
+	return v, nil
+}
+
 // MaxReviewTeamsPerQuery is how many reviews one ReviewTeams call can read.
 const MaxReviewTeamsPerQuery = 100
 

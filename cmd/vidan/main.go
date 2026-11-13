@@ -28,6 +28,7 @@ const usage = `usage: vidan <command> [flags]
 
 commands:
   run       watch GitHub and record what happens (vidan run -h for flags)
+  queue     print the pull requests that wait for a review (vidan queue -h for flags)
   events    print events from the journal (vidan events -h for flags)
   version   print the version
 `
@@ -55,6 +56,8 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 		return nil
 	case "run":
 		return runDaemon(ctx, args[1:], log)
+	case "queue":
+		return runQueue(ctx, args[1:], out)
 	case "events":
 		return runEvents(ctx, args[1:], out)
 	case "help", "-h", "--help":

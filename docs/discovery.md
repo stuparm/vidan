@@ -96,4 +96,5 @@ vidan itself does under your account. A deleted account appears as `ghost`, as
 it does on GitHub.
 
 After discovery, vidan follows the pull request's timeline: see
-[tracking](tracking.md).
+[tracking](tracking.md). Which pull requests wait for your review: see
+[the review queue](queue.md).

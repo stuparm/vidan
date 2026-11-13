@@ -179,3 +179,82 @@ func TestExampleConfigLoads(t *testing.T) {
 		t.Fatalf("examples/vidan.yaml: %v", err)
 	}
 }
+
+func TestLoadReview(t *testing.T) {
+	c, err := Load(writeConfig(t, `
+github:
+  repos:
+    acme/api:
+      discover: ["q"]
+      review:
+        until_reviewed_by: ["@me", acme/core, bob, carol_ab12]
+    acme/web:
+      discover: ["q"]
+review:
+  window: 10d
+  own_prs: true
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := c.GitHub.Repos["acme/api"].Review
+	if api == nil || strings.Join(api.UntilReviewedBy, ",") != "@me,acme/core,bob,carol_ab12" {
+		t.Errorf("acme/api review = %+v", api)
+	}
+	if c.GitHub.Repos["acme/web"].Review != nil {
+		t.Error("acme/web has review rules it did not write")
+	}
+	if !c.GitHub.Reviewed() || time.Duration(c.Review.Window) != 240*time.Hour || !c.Review.OwnPRs {
+		t.Errorf("review = %+v, reviewed %v", c.Review, c.GitHub.Reviewed())
+	}
+
+	c, err = Load(writeConfig(t, "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.GitHub.Reviewed() || c.Review.Window.String() != "14d" || c.Review.OwnPRs {
+		t.Errorf("defaults = %+v (window %s), reviewed %v; want no review, 14d, own_prs off", c.Review, c.Review.Window, c.GitHub.Reviewed())
+	}
+}
+
+func TestSpan(t *testing.T) {
+	for in, want := range map[string]time.Duration{"14d": 14 * 24 * time.Hour, "36h": 36 * time.Hour, "90m": 90 * time.Minute} {
+		path := writeConfig(t, "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\nreview:\n  window: "+in+"\n")
+		c, err := Load(path)
+		if err != nil || time.Duration(c.Review.Window) != want {
+			t.Errorf("window %s = %s, %v; want %s", in, time.Duration(c.Review.Window), err, want)
+		}
+	}
+	for _, bad := range []string{"1d12h", "12h1d", "d", "two weeks", "0d", "-1d"} {
+		path := writeConfig(t, "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\nreview:\n  window: "+bad+"\n")
+		if _, err := Load(path); err == nil {
+			t.Errorf("window %q accepted", bad)
+		}
+	}
+	if s := Span(36 * time.Hour).String(); s != "36h0m0s" {
+		t.Errorf("Span(36h) = %s", s)
+	}
+}
+
+func TestLoadReviewErrors(t *testing.T) {
+	repo := func(entries string) string {
+		return "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review:\n        until_reviewed_by: " + entries + "\n"
+	}
+	tests := []struct{ name, content, wantErr string }{
+		{"no one", repo("[]"), "until_reviewed_by lists no one"},
+		{"missing list", "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review: {}\n", "until_reviewed_by lists no one"},
+		{"at-login", repo(`["@alice"]`), `"@alice": write a login without @ (alice), or @me`},
+		{"other org's team", repo(`[other/core]`), `team "other/core" is not of acme`},
+		{"twice", repo(`[bob, Bob]`), `"Bob" is listed twice`},
+		{"not a name", repo(`["a b"]`), `"a b" is neither @me, a login, nor a team`},
+		{"unknown key", "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review:\n        until: [bob]\n", "until"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(writeConfig(t, tt.content))
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Load() = %v, want error containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
