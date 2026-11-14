@@ -19,6 +19,10 @@ github:
       # Without this section the repository is tracked but never queued.
       review:
         until_reviewed_by: ["@me", acme/core]
+        # The skills its pull requests are reviewed with, in the order the
+        # reviewer reads them: directories in review.skills_dir (see
+        # docs/skills.md). Required.
+        skills: [review-general]
     acme/web:
       discover:
         - "is:pr is:open user-review-requested:@me"
@@ -53,3 +57,9 @@ review:
   # skipped automatically. Inside [...] a login with [bot] needs quotes.
   skip_authors:
     - dependabot[bot]
+  # The directory the review skills are read from ("~/" is expanded; a
+  # relative path is relative to this file). Required as soon as a
+  # repository has a review section. Keep it in its own git repository, and
+  # start by copying the examples from the skills/ directory of vidan's
+  # repository.
+  skills_dir: ~/vidan-skills

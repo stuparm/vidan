@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -39,6 +40,12 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// Every reviewed repository's skills must load before anything else runs.
+	// For now they are only checked: the no-op reviewer reads no skills.
+	sets, err := skillSets(cfg)
+	if err != nil {
+		return err
+	}
 	token, err := github.Token(ctx)
 	if err != nil {
 		return err
@@ -64,6 +71,12 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		"discover_every", cfg.GitHub.DiscoverEvery.String(), "track_every", cfg.GitHub.TrackEvery.String())
 	if !cfg.GitHub.Reviewed() {
 		log.Warn("no repository has a review section: the review queue stays empty")
+	}
+	for _, name := range cfg.GitHub.RepoNames() {
+		if set, ok := sets[name]; ok {
+			log.Info("review skills", "repo", name, "skills", strings.Join(cfg.GitHub.Repos[name].Review.Skills, ","),
+				"skills_dir", cfg.Review.SkillsDir, "set", set.Hash[:12])
+		}
 	}
 
 	// The account the token belongs to is kept in the journal, so that the

@@ -14,6 +14,9 @@ review:
   quiet: 30m
 ```
 
+Each repository's `review` section also lists the skills its pull requests
+are reviewed with ([skills.md](skills.md)); `vidan run` checks them at start.
+
 - `review_count` is how many reviews vidan starts per `review_interval`:
   `-1` without limit, `0` none. It has no default, so that reviews never start
   by themselves.

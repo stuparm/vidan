@@ -188,11 +188,13 @@ github:
       discover: ["q"]
       review:
         until_reviewed_by: ["@me", acme/core, bob, carol_ab12]
+        skills: [review-general, api-product]
     acme/web:
       discover: ["q"]
 review:
   window: 10d
   own_prs: true
+  skills_dir: skills
   review_count: 3
   review_interval: 12h
 `))
@@ -200,7 +202,7 @@ review:
 		t.Fatal(err)
 	}
 	api := c.GitHub.Repos["acme/api"].Review
-	if api == nil || strings.Join(api.UntilReviewedBy, ",") != "@me,acme/core,bob,carol_ab12" {
+	if api == nil || strings.Join(api.UntilReviewedBy, ",") != "@me,acme/core,bob,carol_ab12" || strings.Join(api.Skills, ",") != "review-general,api-product" {
 		t.Errorf("acme/api review = %+v", api)
 	}
 	if c.GitHub.Repos["acme/web"].Review != nil {
@@ -240,11 +242,11 @@ func TestSpan(t *testing.T) {
 
 func TestLoadReviewErrors(t *testing.T) {
 	repo := func(entries string) string {
-		return "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review:\n        until_reviewed_by: " + entries + "\n"
+		return "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review:\n        skills: [s]\n        until_reviewed_by: " + entries + "\n"
 	}
 	tests := []struct{ name, content, wantErr string }{
 		{"no one", repo("[]"), "until_reviewed_by lists no one"},
-		{"missing list", "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review: {}\n", "until_reviewed_by lists no one"},
+		{"missing list", "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review:\n        skills: [s]\n", "until_reviewed_by lists no one"},
 		{"at-login", repo(`["@alice"]`), `"@alice": write a login without @ (alice), or @me`},
 		{"other org's team", repo(`[other/core]`), `team "other/core" is not of acme`},
 		{"twice", repo(`[bob, Bob]`), `"Bob" is listed twice`},
@@ -292,15 +294,15 @@ func TestLoadSkipAuthors(t *testing.T) {
 }
 
 func TestLoadBudget(t *testing.T) {
-	reviewed := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review:\n        until_reviewed_by: [\"@me\"]\n"
+	reviewed := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review:\n        until_reviewed_by: [\"@me\"]\n        skills: [s]\nreview:\n  skills_dir: skills\n"
 	tracked := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n"
 
 	for budget, want := range map[string]string{
-		"review:\n  review_count: -1\n":                          "-1/0s",
-		"review:\n  review_count: 0\n":                           "0/0s",
-		"review:\n  review_count: 0\n  review_interval: 2h\n":    "0/2h0m0s",
-		"review:\n  review_count: 5\n  review_interval: 1d\n":    "5/24h0m0s",
-		"review:\n  review_count: 1\n  review_interval: 4h48m\n": "1/4h48m0s",
+		"  review_count: -1\n":                          "-1/0s",
+		"  review_count: 0\n":                           "0/0s",
+		"  review_count: 0\n  review_interval: 2h\n":    "0/2h0m0s",
+		"  review_count: 5\n  review_interval: 1d\n":    "5/24h0m0s",
+		"  review_count: 1\n  review_interval: 4h48m\n": "1/4h48m0s",
 	} {
 		c, err := Load(writeConfig(t, reviewed+budget))
 		if err != nil {
@@ -319,18 +321,84 @@ func TestLoadBudget(t *testing.T) {
 	}
 
 	for budget, wantErr := range map[string]string{
-		"":                                 "review.review_count is required",
-		"review:\n  review_interval: 2h\n": "review.review_count is required",
-		"review:\n  review_count: -2\n":    "review.review_count -2",
-		"review:\n  review_count: 5\n":     "review.review_interval is required with review_count 5",
-		"review:\n  review_count: 5\n  review_interval: 59m\n":             "review.review_interval 59m0s is below 1h0m0s",
-		"review:\n  review_count: -1\n  review_interval: 30m\n":            "below 1h0m0s",
-		"review:\n  review_count: 5\n  review_interval: 0s\n":              "not positive",
-		"review:\n  review_count: 5\n  review_interval: 2h\n  quiet: 0m\n": "not positive",
+		"":                        "review.review_count is required",
+		"  review_interval: 2h\n": "review.review_count is required",
+		"  review_count: -2\n":    "review.review_count -2",
+		"  review_count: 5\n":     "review.review_interval is required with review_count 5",
+		"  review_count: 5\n  review_interval: 59m\n":             "review.review_interval 59m0s is below 1h0m0s",
+		"  review_count: -1\n  review_interval: 30m\n":            "below 1h0m0s",
+		"  review_count: 5\n  review_interval: 0s\n":              "not positive",
+		"  review_count: 5\n  review_interval: 2h\n  quiet: 0m\n": "not positive",
 	} {
 		_, err := Load(writeConfig(t, reviewed+budget))
 		if err == nil || !strings.Contains(err.Error(), wantErr) {
 			t.Errorf("%q: Load() = %v, want error containing %q", budget, err, wantErr)
 		}
+	}
+}
+
+func TestLoadSkills(t *testing.T) {
+	repo := func(review string) string {
+		return "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review:\n" + review + "review:\n  review_count: 0\n  skills_dir: skills\n"
+	}
+	for review, wantErr := range map[string]string{
+		"        until_reviewed_by: [\"@me\"]\n":                             "github.repos[acme/api].review.skills is required",
+		"        until_reviewed_by: [\"@me\"]\n        skills: []\n":         "review.skills is required",
+		"        until_reviewed_by: [\"@me\"]\n        skills: [a, b, a]\n":  `skills[2]: "a" is listed twice`,
+		"        until_reviewed_by: [\"@me\"]\n        skills: [a, \" \"]\n": "skills[1] is empty",
+	} {
+		_, err := Load(writeConfig(t, repo(review)))
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("%q: Load() = %v, want error containing %q", review, err, wantErr)
+		}
+	}
+	// Both review problems are reported at once.
+	_, err := Load(writeConfig(t, repo("        until_reviewed_by: []\n")))
+	if err == nil || !strings.Contains(err.Error(), "skills is required") || !strings.Contains(err.Error(), "lists no one") {
+		t.Errorf("Load() = %v, want both the skills and the until_reviewed_by error", err)
+	}
+}
+
+func TestLoadSkillsDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfgDir := t.TempDir()
+	base := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\nreview:\n  skills_dir: "
+	for dir, want := range map[string]string{
+		"~/vidan-skills": filepath.Join(home, "vidan-skills"),
+		"skills":         filepath.Join(cfgDir, "skills"),
+		"../shared/sk":   filepath.Join(filepath.Dir(cfgDir), "shared", "sk"),
+		"/abs/skills":    "/abs/skills",
+	} {
+		path := filepath.Join(cfgDir, "vidan.yaml")
+		if err := os.WriteFile(path, []byte(base+dir+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if err != nil {
+			t.Errorf("%s: %v", dir, err)
+			continue
+		}
+		if c.Review.SkillsDir != want {
+			t.Errorf("skills_dir %s = %s, want %s", dir, c.Review.SkillsDir, want)
+		}
+	}
+	if _, err := Load(writeConfig(t, base+"~bob/skills\n")); err == nil || !strings.Contains(err.Error(), "only ~/ is expanded") {
+		t.Errorf("~bob: Load() = %v", err)
+	}
+	// Whether the directory exists is the skill loader's check, so that a
+	// configuration loads anywhere.
+	if _, err := Load(writeConfig(t, base+"/does/not/exist\n")); err != nil {
+		t.Errorf("a missing skills_dir: %v", err)
+	}
+
+	// A review section needs skills_dir; a configuration that only tracks
+	// does not.
+	reviewed := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review:\n        until_reviewed_by: [\"@me\"]\n        skills: [s]\nreview:\n  review_count: 0\n"
+	if _, err := Load(writeConfig(t, reviewed)); err == nil || !strings.Contains(err.Error(), "review.skills_dir is required when a repository has a review section") {
+		t.Errorf("a review section without skills_dir: Load() = %v", err)
+	}
+	if _, err := Load(writeConfig(t, "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n")); err != nil {
+		t.Errorf("tracking only, without skills_dir: %v", err)
 	}
 }

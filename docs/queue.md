@@ -18,6 +18,7 @@ github:
         - "is:pr is:open review-requested:@me"
       review:
         until_reviewed_by: ["@me", acme/core]
+        skills: [review-general]   # required: see skills.md
     acme/web:
       discover:
         - "is:pr is:open user-review-requested:@me"
@@ -25,6 +26,7 @@ github:
 review:
   review_count: 5    # required with a review section: see reviews.md
   review_interval: 24h
+  skills_dir: ~/vidan-skills   # required with a review section: see skills.md
   window: 14d
   own_prs: false
   skip_authors:

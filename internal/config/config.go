@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -46,6 +47,12 @@ type Review struct {
 	// Quiet is how long a pull request must go without a push before vidan
 	// reviews its head.
 	Quiet Span `yaml:"quiet"`
+
+	// SkillsDir is the directory the review skills are read from. Required
+	// as soon as a repository has a review section. "~/" is expanded, and a
+	// relative path is relative to the configuration file; Load stores it
+	// absolute.
+	SkillsDir string `yaml:"skills_dir"`
 }
 
 // Unlimited is the ReviewCount without a limit.
@@ -82,6 +89,10 @@ type RepoReview struct {
 	// requesting changes: "@me" (the token's user), a user's login as reviews
 	// show it, or a team of the repository's owner as "org/slug".
 	UntilReviewedBy []string `yaml:"until_reviewed_by"`
+	// Skills lists the skills the repository's pull requests are reviewed
+	// with, in the order the reviewer reads them. Required: there is no
+	// default set.
+	Skills []string `yaml:"skills"`
 }
 
 // Me stands for the token's user in UntilReviewedBy.
@@ -220,6 +231,13 @@ func Load(path string) (Config, error) {
 	if c.Review.Quiet == 0 {
 		c.Review.Quiet = defaultQuiet
 	}
+	if c.Review.SkillsDir != "" {
+		dir, err := resolvePath(c.Review.SkillsDir, filepath.Dir(path))
+		if err != nil {
+			return Config{}, fmt.Errorf("config %s: review.skills_dir: %w", path, err)
+		}
+		c.Review.SkillsDir = dir
+	}
 	if err := c.validate(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
 	}
@@ -291,6 +309,11 @@ func (c Config) validateBudget() []error {
 	case *r.ReviewCount > 0 && r.ReviewInterval == 0:
 		errs = append(errs, fmt.Errorf("review.review_interval is required with review_count %d", *r.ReviewCount))
 	}
+	// Whether the directory exists is the skill loader's check, so that a
+	// configuration loads anywhere.
+	if r.SkillsDir == "" && c.GitHub.Reviewed() {
+		errs = append(errs, errors.New("review.skills_dir is required when a repository has a review section: the directory of the skills the repositories list (see docs/skills.md)"))
+	}
 	return errs
 }
 
@@ -320,12 +343,12 @@ func validateReview(name string, r *RepoReview) []error {
 	if r == nil {
 		return nil
 	}
+	errs := validateSkills(name, r.Skills)
 	field := fmt.Sprintf("github.repos[%s].review.until_reviewed_by", name)
 	if len(r.UntilReviewedBy) == 0 {
-		return []error{fmt.Errorf("%s lists no one", field)}
+		return append(errs, fmt.Errorf("%s lists no one", field))
 	}
 	owner, _, _ := strings.Cut(name, "/")
-	var errs []error
 	seen := make(map[string]bool)
 	for i, entry := range r.UntilReviewedBy {
 		if seen[strings.ToLower(entry)] {
@@ -346,6 +369,45 @@ func validateReview(name string, r *RepoReview) []error {
 		}
 	}
 	return errs
+}
+
+// validateSkills checks the skill list of the repository name. Whether each
+// skill exists is the skill loader's business: it knows the names.
+func validateSkills(name string, skills []string) []error {
+	field := fmt.Sprintf("github.repos[%s].review.skills", name)
+	if len(skills) == 0 {
+		return []error{fmt.Errorf("%s is required: list the skills its pull requests are reviewed with (see docs/skills.md)", field)}
+	}
+	var errs []error
+	seen := make(map[string]bool)
+	for i, skill := range skills {
+		switch {
+		case strings.TrimSpace(skill) == "":
+			errs = append(errs, fmt.Errorf("%s[%d] is empty", field, i))
+		case seen[skill]:
+			errs = append(errs, fmt.Errorf("%s[%d]: %q is listed twice", field, i, skill))
+		}
+		seen[skill] = true
+	}
+	return errs
+}
+
+// resolvePath expands a leading "~/" and makes a relative path relative to
+// dir, returning an absolute path.
+func resolvePath(p, dir string) (string, error) {
+	switch {
+	case p == "~" || strings.HasPrefix(p, "~/"):
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(home, strings.TrimPrefix(p, "~"))
+	case strings.HasPrefix(p, "~"):
+		return "", fmt.Errorf("%q: only ~/ is expanded", p)
+	case !filepath.IsAbs(p):
+		p = filepath.Join(dir, p)
+	}
+	return filepath.Abs(p)
 }
 
 // scopeQualifier returns the first qualifier of query that picks
