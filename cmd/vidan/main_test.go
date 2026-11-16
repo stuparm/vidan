@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"flag"
+	"io"
+	"testing"
+)
 
 func TestParsePR(t *testing.T) {
 	repo, number, err := parsePR("acme/api#42")
@@ -11,5 +15,35 @@ func TestParsePR(t *testing.T) {
 		if _, _, err := parsePR(bad); err == nil {
 			t.Errorf("parsePR(%q) accepted invalid input", bad)
 		}
+	}
+}
+
+func TestParseWithURL(t *testing.T) {
+	for _, args := range [][]string{
+		{"--merged", "--dry-run", "https://github.com/a/b/pull/1"},
+		{"https://github.com/a/b/pull/1", "--merged", "--dry-run"},
+		{"--merged", "https://github.com/a/b/pull/1", "--dry-run"},
+	} {
+		flags := flag.NewFlagSet("review", flag.ContinueOnError)
+		merged := flags.Bool("merged", false, "")
+		dry := flags.Bool("dry-run", false, "")
+		url, err := parseWithURL(flags, args)
+		if err != nil || url != "https://github.com/a/b/pull/1" || !*merged || !*dry {
+			t.Errorf("parseWithURL(%q) = %q, %v (merged %v, dry %v)", args, url, err, *merged, *dry)
+		}
+	}
+	flags := flag.NewFlagSet("review", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	if _, err := parseWithURL(flags, []string{"https://github.com/a/b/pull/1", "https://github.com/a/b/pull/2"}); err == nil {
+		t.Error("two URLs were accepted")
+	}
+	if _, err := parseWithURL(flags, nil); err == nil {
+		t.Error("no URL was accepted")
+	}
+}
+
+func TestClean(t *testing.T) {
+	if got := clean("fix‮(evil)\x1b[2Jdone\n"); got != "fix(evil)[2Jdone" {
+		t.Errorf("clean = %q", got)
 	}
 }

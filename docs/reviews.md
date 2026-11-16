@@ -60,3 +60,30 @@ Only the configured reviewer's runs count: switching from `noop` to a real
 reviewer starts with every head unreviewed. A run left open by a crash or a
 kill is finished as `abandoned` at the next tick; the first `run.finished` of a
 run is the one that counts.
+
+## One pull request: `vidan review`
+
+```
+vidan review --dry-run https://github.com/acme/api/pull/123
+vidan review --dry-run --merged https://github.com/acme/api/pull/98
+```
+
+`vidan review` reviews one pull request named by its URL, outside the queue.
+For now it only checks everything a review needs and prints what it would
+review (`--dry-run`); the review itself comes next.
+
+- The URL is a pull request's page, `https://github.com/<owner>/<repo>/pull/<number>`,
+  optionally with a tab (`/files`, `/commits`, `/checks`, `/changes`), a query
+  or a fragment. The repository must be in `github.repos` with a `review`
+  section (its skills) and a `local_dir` (its local clone), and
+  `review.claude` must be set (see [examples/vidan.yaml](../examples/vidan.yaml)).
+- An open pull request is reviewed as of now, a draft too. A merged one only
+  with `--merged`, and then as of its merge, so that the production data a
+  skill reads describes the code before it shipped. A pull request closed
+  without merge is refused. `--as-of <RFC 3339 time>` sets the review time
+  instead. A review time more than 30 days back gets a warning: metrics,
+  profiles and logs from then may be gone.
+- It checks that the skills load, that `local_dir` is a work tree whose origin
+  is the repository, that the CLI's version is within `min_version` and
+  `max_version`, and that the login in `config_dir` belongs to `expect_org`.
+  It reads the pull request with one GitHub API call and writes nothing.

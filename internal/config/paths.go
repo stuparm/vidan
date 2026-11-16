@@ -20,9 +20,19 @@ func Path() (string, error) {
 }
 
 // JournalPath returns the journal database's location, creating its
-// directory: vidan.db in $VIDAN_STATE_DIR if set, else in
-// $XDG_STATE_HOME/vidan, else in ~/.local/state/vidan.
+// directory: vidan.db in the state directory.
 func JournalPath() (string, error) {
+	dir, err := StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "vidan.db"), nil
+}
+
+// StateDir returns the directory vidan keeps its state in, creating it:
+// $VIDAN_STATE_DIR if set, else $XDG_STATE_HOME/vidan, else
+// ~/.local/state/vidan.
+func StateDir() (string, error) {
 	dir := os.Getenv("VIDAN_STATE_DIR")
 	if dir == "" {
 		base, err := xdgDir("XDG_STATE_HOME", filepath.Join(".local", "state"))
@@ -34,7 +44,7 @@ func JournalPath() (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("state directory: %w", err)
 	}
-	return filepath.Join(dir, "vidan.db"), nil
+	return dir, nil
 }
 
 // xdgDir returns $env, or fallback under the home directory.

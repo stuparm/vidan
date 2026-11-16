@@ -402,3 +402,94 @@ func TestLoadSkillsDir(t *testing.T) {
 		t.Errorf("tracking only, without skills_dir: %v", err)
 	}
 }
+
+func TestLoadLocalDirAndClaude(t *testing.T) {
+	path := writeConfig(t, `
+github:
+  repos:
+    acme/api:
+      discover: ["q"]
+      local_dir: ../src/api
+review:
+  claude:
+    bin: /usr/local/bin/claude
+    min_version: 2.1.300
+    max_version: 2.1.399
+    config_dir: ~/.claude-work
+    expect_org: Acme Inc.
+    model: opus
+    max_budget_usd: 2.5
+    timeout: 20m
+    env:
+      SCRIPT_ACCOUNT: me@example.com
+`)
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(filepath.Dir(filepath.Dir(path)), "src", "api"); c.GitHub.Repos["acme/api"].LocalDir != want {
+		t.Errorf("local_dir = %q, want %q", c.GitHub.Repos["acme/api"].LocalDir, want)
+	}
+	cl := c.Review.Claude
+	home, _ := os.UserHomeDir()
+	if cl == nil || cl.ConfigDir != filepath.Join(home, ".claude-work") || cl.Timeout != Span(20*time.Minute) ||
+		cl.MaxBudgetUSD != 2.5 || cl.Env["SCRIPT_ACCOUNT"] != "me@example.com" {
+		t.Errorf("claude = %+v", cl)
+	}
+}
+
+func TestLoadClaudeErrors(t *testing.T) {
+	base := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\nreview:\n  claude:\n"
+	full := map[string]string{
+		"bin": "/b", "min_version": "2.1.1", "max_version": "2.1.9", "config_dir": "/c",
+		"expect_org": "Acme", "model": "opus", "max_budget_usd": "1", "timeout": "10m",
+	}
+	tests := []struct {
+		name    string
+		change  map[string]string // "" deletes the key
+		extra   string
+		wantErr string
+	}{
+		{"no bin", map[string]string{"bin": ""}, "", "review.claude.bin is required"},
+		{"no org", map[string]string{"expect_org": ""}, "", "review.claude.expect_org is required"},
+		{"bad version", map[string]string{"min_version": "2.1"}, "", `min_version "2.1" is not a version`},
+		{"min above max", map[string]string{"min_version": "2.2.0"}, "", "min_version 2.2.0 is above max_version 2.1.9"},
+		{"no budget", map[string]string{"max_budget_usd": "0"}, "", "max_budget_usd is required"},
+		{"no timeout", map[string]string{"timeout": ""}, "", "review.claude.timeout is required"},
+		{"reserved env", nil, "    env:\n      PATH: /x\n", "review.claude.env: PATH is set by vidan"},
+		{"bad env name", nil, "    env:\n      \"A-B\": x\n", `review.claude.env: "A-B" is not a variable name`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			text := base
+			for _, k := range []string{"bin", "min_version", "max_version", "config_dir", "expect_org", "model", "max_budget_usd", "timeout"} {
+				v := full[k]
+				if c, ok := tt.change[k]; ok {
+					v = c
+				}
+				if v != "" {
+					text += fmt.Sprintf("    %s: %q\n", k, v)
+				}
+			}
+			text += tt.extra
+			// max_budget_usd must be a number, not a string.
+			text = strings.Replace(text, `max_budget_usd: "`+full["max_budget_usd"]+`"`, "max_budget_usd: "+full["max_budget_usd"], 1)
+			text = strings.Replace(text, `max_budget_usd: "0"`, "max_budget_usd: 0", 1)
+			_, err := Load(writeConfig(t, text))
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Load() = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	for _, tt := range []struct {
+		a, b string
+		want int
+	}{{"2.1.323", "2.1.323", 0}, {"2.1.99", "2.1.323", -1}, {"2.10.0", "2.9.9", 1}, {"3.0.0", "2.99.99", 1}} {
+		if got := CompareVersions(tt.a, tt.b); got != tt.want {
+			t.Errorf("CompareVersions(%s, %s) = %d, want %d", tt.a, tt.b, got, tt.want)
+		}
+	}
+}

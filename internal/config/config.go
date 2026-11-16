@@ -53,6 +53,37 @@ type Review struct {
 	// relative path is relative to the configuration file; Load stores it
 	// absolute.
 	SkillsDir string `yaml:"skills_dir"`
+
+	// Claude configures the Claude Code CLI the reviewer runs. Required only
+	// by the commands that run a review.
+	Claude *Claude `yaml:"claude"`
+}
+
+// Claude configures the Claude Code CLI the reviewer runs, and the account it
+// runs on. Paths: "~/" is expanded, a relative path is relative to the
+// configuration file, and Load stores them absolute.
+type Claude struct {
+	// Bin is the CLI's path.
+	Bin string `yaml:"bin"`
+	// MinVersion and MaxVersion bound the CLI's version (x.y.z), so that a
+	// silent upgrade cannot change how reviews run.
+	MinVersion string `yaml:"min_version"`
+	MaxVersion string `yaml:"max_version"`
+	// ConfigDir is the CLI's configuration directory (CLAUDE_CONFIG_DIR):
+	// which login the reviewer runs on.
+	ConfigDir string `yaml:"config_dir"`
+	// ExpectOrg is the organization that login must belong to; a review
+	// refuses to run on any other.
+	ExpectOrg string `yaml:"expect_org"`
+	// Model is the model the reviewer runs with.
+	Model string `yaml:"model"`
+	// MaxBudgetUSD caps one review's cost.
+	MaxBudgetUSD float64 `yaml:"max_budget_usd"`
+	// Timeout caps one review's time.
+	Timeout Span `yaml:"timeout"`
+	// Env is passed to the reviewer and the scripts it runs, as is. The
+	// reviewer otherwise gets only a minimal environment.
+	Env map[string]string `yaml:"env"`
 }
 
 // Unlimited is the ReviewCount without a limit.
@@ -81,6 +112,11 @@ type Repo struct {
 	// Review puts the repository's pull requests in the review queue. Without
 	// it they are tracked but never queued.
 	Review *RepoReview `yaml:"review"`
+	// LocalDir is a local clone of the repository. A review checks a pull
+	// request out as a worktree of it, so it must be a git work tree whose
+	// origin is this repository. "~/" is expanded, a relative path is
+	// relative to the configuration file, and Load stores it absolute.
+	LocalDir string `yaml:"local_dir"`
 }
 
 // RepoReview configures the review queue for one repository.
@@ -238,6 +274,30 @@ func Load(path string) (Config, error) {
 		}
 		c.Review.SkillsDir = dir
 	}
+	base := filepath.Dir(path)
+	for name, r := range c.GitHub.Repos {
+		if r.LocalDir == "" {
+			continue
+		}
+		dir, err := resolvePath(r.LocalDir, base)
+		if err != nil {
+			return Config{}, fmt.Errorf("config %s: github.repos[%s].local_dir: %w", path, name, err)
+		}
+		r.LocalDir = dir
+		c.GitHub.Repos[name] = r
+	}
+	if cl := c.Review.Claude; cl != nil {
+		for field, p := range map[string]*string{"bin": &cl.Bin, "config_dir": &cl.ConfigDir} {
+			if *p == "" {
+				continue
+			}
+			abs, err := resolvePath(*p, base)
+			if err != nil {
+				return Config{}, fmt.Errorf("config %s: review.claude.%s: %w", path, field, err)
+			}
+			*p = abs
+		}
+	}
 	if err := c.validate(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
 	}
@@ -290,7 +350,98 @@ func (c Config) validate() error {
 	}
 	errs = append(errs, validateSkipAuthors(c.Review.SkipAuthors)...)
 	errs = append(errs, c.validateBudget()...)
+	if c.Review.Claude != nil {
+		errs = append(errs, c.Review.Claude.validate()...)
+	}
 	return errors.Join(errs...)
+}
+
+var (
+	// versionRe matches a CLI version, x.y.z.
+	versionRe = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	// envName matches an environment variable name.
+	envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+// reservedEnv are the variables vidan sets for the reviewer itself.
+var reservedEnv = map[string]bool{
+	"HOME": true, "PATH": true, "USER": true, "LOGNAME": true, "LANG": true, "TMPDIR": true,
+	"CLAUDE_CONFIG_DIR": true,
+}
+
+// validate checks a review.claude section: every field is required.
+func (c *Claude) validate() []error {
+	var errs []error
+	missing := func(field string) {
+		errs = append(errs, fmt.Errorf("review.claude.%s is required", field))
+	}
+	if c.Bin == "" {
+		missing("bin")
+	}
+	if c.ConfigDir == "" {
+		missing("config_dir")
+	}
+	if strings.TrimSpace(c.ExpectOrg) == "" {
+		missing("expect_org")
+	}
+	if strings.TrimSpace(c.Model) == "" {
+		missing("model")
+	}
+	for field, v := range map[string]string{"min_version": c.MinVersion, "max_version": c.MaxVersion} {
+		switch {
+		case v == "":
+			missing(field)
+		case !versionRe.MatchString(v):
+			errs = append(errs, fmt.Errorf("review.claude.%s %q is not a version such as 2.1.323", field, v))
+		}
+	}
+	if versionRe.MatchString(c.MinVersion) && versionRe.MatchString(c.MaxVersion) && CompareVersions(c.MinVersion, c.MaxVersion) > 0 {
+		errs = append(errs, fmt.Errorf("review.claude.min_version %s is above max_version %s", c.MinVersion, c.MaxVersion))
+	}
+	if c.MaxBudgetUSD <= 0 {
+		errs = append(errs, errors.New("review.claude.max_budget_usd is required and must be positive"))
+	}
+	if c.Timeout == 0 {
+		missing("timeout")
+	}
+	for _, k := range sortedKeys(c.Env) {
+		switch {
+		case !envName.MatchString(k):
+			errs = append(errs, fmt.Errorf("review.claude.env: %q is not a variable name", k))
+		case reservedEnv[k]:
+			errs = append(errs, fmt.Errorf("review.claude.env: %s is set by vidan", k))
+		}
+	}
+	return errs
+}
+
+// CompareVersions compares two x.y.z versions as numbers: -1, 0 or 1. Both
+// must match x.y.z.
+func CompareVersions(a, b string) int {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range 3 {
+		x, _ := strconv.Atoi(pa[i])
+		y, _ := strconv.Atoi(pb[i])
+		switch {
+		case x < y:
+			return -1
+		case x > y:
+			return 1
+		}
+	}
+	return 0
+}
+
+// ValidVersion reports whether v is an x.y.z version.
+func ValidVersion(v string) bool { return versionRe.MatchString(v) }
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 func (c Config) validateBudget() []error {

@@ -113,13 +113,23 @@ type PullRequest struct {
 	NodeID    string    `json:"node_id"`
 	Number    int       `json:"number"`
 	Title     string    `json:"title"`
-	State     string    `json:"state"`
+	Body      string    `json:"body"`
+	State     string    `json:"state"` // "open" or "closed"
 	Draft     bool      `json:"draft"`
 	HTMLURL   string    `json:"html_url"`
 	CreatedAt time.Time `json:"created_at"`
 	User      User      `json:"user"`
 	Base      Branch    `json:"base"`
 	Head      Branch    `json:"head"`
+
+	Merged         bool       `json:"merged"`
+	MergedAt       *time.Time `json:"merged_at"`
+	ClosedAt       *time.Time `json:"closed_at"`
+	MergeCommitSHA string     `json:"merge_commit_sha"`
+	Commits        int        `json:"commits"`
+	ChangedFiles   int        `json:"changed_files"`
+	Additions      int        `json:"additions"`
+	Deletions      int        `json:"deletions"`
 }
 
 // User is a GitHub account.

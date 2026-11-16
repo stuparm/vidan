@@ -23,6 +23,10 @@ github:
         # reviewer reads them: directories in review.skills_dir (see
         # docs/skills.md). Required.
         skills: [review-general]
+      # A local clone of the repository: `vidan review` checks a pull request
+      # out as a worktree of it (outside the clone, removed afterwards). Its
+      # origin must be this repository. Needed only by vidan review.
+      local_dir: ~/src/api
     acme/web:
       discover:
         - "is:pr is:open user-review-requested:@me"
@@ -63,3 +67,23 @@ review:
   # start by copying the examples from the skills/ directory of vidan's
   # repository.
   skills_dir: ~/vidan-skills
+  # The Claude Code CLI a review runs, and the login it runs on. Needed only
+  # by vidan review; every key is required once the section is there.
+  claude:
+    bin: /usr/local/bin/claude
+    # The CLI versions a review accepts, so that an upgrade never changes how
+    # reviews run unnoticed.
+    min_version: 2.1.323
+    max_version: 2.1.330
+    # The CLI's configuration directory (CLAUDE_CONFIG_DIR): which login.
+    config_dir: ~/.claude
+    # The organization that login must belong to (claude auth status).
+    expect_org: Acme Inc.
+    model: opus
+    # One review's cost and time limits.
+    max_budget_usd: 5
+    timeout: 20m
+    # Passed to the reviewer and the scripts its skills run, as is; nothing
+    # else of your environment reaches them.
+    env:
+      EXAMPLE_ACCOUNT: me@example.com
