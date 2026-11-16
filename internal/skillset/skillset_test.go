@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -123,33 +124,39 @@ func TestLoadDirProblems(t *testing.T) {
 
 func TestBrokenSkills(t *testing.T) {
 	ok := skillMD("x", "")
+	only := "a skill holds only SKILL.md and the directories assets, references, scripts"
 	tests := []struct {
 		name    string
 		files   map[string]string // in the skill's directory "x" unless the path says otherwise
 		dir     string
 		wantErr string
+		path    string // the file the error names, relative to dir; SKILL.md when empty
 	}{
-		{"no SKILL.md", map[string]string{"x/notes.md": "n"}, "x", "no SKILL.md"},
-		{"lowercase file name", map[string]string{"x/skill.md": ok}, "x", "skill.md: vidan reads only SKILL.md"},
-		{"extra file", map[string]string{"x/SKILL.md": ok, "x/reference.md": "r"}, "x", "reference.md: vidan reads only SKILL.md"},
-		{"extra directory", map[string]string{"x/SKILL.md": ok, "x/scripts/run.sh": "r"}, "x", "scripts: vidan reads only SKILL.md"},
-		{"bad directory name", map[string]string{"Bad_Name/SKILL.md": skillMD("Bad_Name", "")}, "Bad_Name", `directory "Bad_Name" is not a skill name`},
-		{"no frontmatter", map[string]string{"x/SKILL.md": "# x\n"}, "x", "frontmatter is missing"},
-		{"unclosed frontmatter", map[string]string{"x/SKILL.md": "---\nname: x\n"}, "x", "frontmatter is not closed"},
-		{"empty frontmatter", map[string]string{"x/SKILL.md": "---\n---\nbody\n"}, "x", "frontmatter is empty"},
-		{"name differs", map[string]string{"x/SKILL.md": skillMD("y", "")}, "x", `name "y" differs from the directory name "x"`},
-		{"no description", map[string]string{"x/SKILL.md": "---\nname: x\n---\n"}, "x", "description is required"},
-		{"long description", map[string]string{"x/SKILL.md": "---\nname: x\ndescription: " + strings.Repeat("d", 1025) + "\n---\n"}, "x", "description is over 1024"},
-		{"unknown key", map[string]string{"x/SKILL.md": "---\nname: x\ndescription: d\nversion: 1\n---\n"}, "x", "line 4: field version not found"},
-		{"allowed-tools", map[string]string{"x/SKILL.md": "---\nname: x\ndescription: d\nallowed-tools: Bash\n---\n"}, "x", "line 4: allowed-tools: vidan decides the reviewer's tools"},
-		{"duplicate rule", map[string]string{"x/SKILL.md": skillMD("x", "- [G1] a\n- [G1] b\n")}, "x", "line 6: rule G1 is already at line 5"},
-		{"CRLF", map[string]string{"x/SKILL.md": strings.ReplaceAll(ok, "\n", "\r\n")}, "x", "use LF"},
-		{"BOM", map[string]string{"x/SKILL.md": "\uFEFF" + ok}, "x", "byte order mark"},
-		{"NUL", map[string]string{"x/SKILL.md": ok + "a\x00b\n"}, "x", "NUL byte"},
-		{"not UTF-8", map[string]string{"x/SKILL.md": ok + "\xff\n"}, "x", "not UTF-8"},
-		{"skill end tag", map[string]string{"x/SKILL.md": ok + "</skill>\n"}, "x", "would break the skill's boundary"},
-		{"skill start tag", map[string]string{"x/SKILL.md": ok + "  <skill name=\"y\">\n"}, "x", "would break the skill's boundary"},
-		{"too large", map[string]string{"x/SKILL.md": ok + strings.Repeat("a", MaxSkillSize)}, "x", "over the limit of 65536"},
+		{"no SKILL.md", map[string]string{"x/notes.md": "n"}, "x", "no SKILL.md", ""},
+		{"lowercase file name", map[string]string{"x/skill.md": ok}, "x", "skill.md: " + only, "skill.md"},
+		{"extra file", map[string]string{"x/SKILL.md": ok, "x/reference.md": "r"}, "x", "reference.md: " + only, "reference.md"},
+		{"extra directory", map[string]string{"x/SKILL.md": ok, "x/reference/notes.md": "r"}, "x", `(did you mean "references"?)`, "reference"},
+		{"helper dir is a file", map[string]string{"x/SKILL.md": ok, "x/scripts": "r"}, "x", "must be a directory", "scripts"},
+		{"helper name with a space", map[string]string{"x/SKILL.md": ok, "x/scripts/my run.sh": "r"}, "x", "a name may use only", "scripts/my run.sh"},
+		{"helper name with a bidi control", map[string]string{"x/SKILL.md": ok, "x/references/a\u202eb.md": "r"}, "x", "a name may use only", "references/a\u202eb.md"},
+		{"helper file too large", map[string]string{"x/SKILL.md": ok, "x/assets/big.bin": strings.Repeat("a", MaxFileSize+1)}, "x", "over the limit of 1048576 bytes", "assets/big.bin"},
+		{"bad directory name", map[string]string{"Bad_Name/SKILL.md": skillMD("Bad_Name", "")}, "Bad_Name", `directory "Bad_Name" is not a skill name`, ""},
+		{"no frontmatter", map[string]string{"x/SKILL.md": "# x\n"}, "x", "frontmatter is missing", ""},
+		{"unclosed frontmatter", map[string]string{"x/SKILL.md": "---\nname: x\n"}, "x", "frontmatter is not closed", ""},
+		{"empty frontmatter", map[string]string{"x/SKILL.md": "---\n---\nbody\n"}, "x", "frontmatter is empty", ""},
+		{"name differs", map[string]string{"x/SKILL.md": skillMD("y", "")}, "x", `name "y" differs from the directory name "x"`, ""},
+		{"no description", map[string]string{"x/SKILL.md": "---\nname: x\n---\n"}, "x", "description is required", ""},
+		{"long description", map[string]string{"x/SKILL.md": "---\nname: x\ndescription: " + strings.Repeat("d", 1025) + "\n---\n"}, "x", "description is over 1024", ""},
+		{"unknown key", map[string]string{"x/SKILL.md": "---\nname: x\ndescription: d\nversion: 1\n---\n"}, "x", "line 4: field version not found", ""},
+		{"allowed-tools", map[string]string{"x/SKILL.md": "---\nname: x\ndescription: d\nallowed-tools: Bash\n---\n"}, "x", "line 4: allowed-tools: vidan decides the reviewer's tools", ""},
+		{"duplicate rule", map[string]string{"x/SKILL.md": skillMD("x", "- [G1] a\n- [G1] b\n")}, "x", "line 6: rule G1 is already at line 5", ""},
+		{"CRLF", map[string]string{"x/SKILL.md": strings.ReplaceAll(ok, "\n", "\r\n")}, "x", "use LF", ""},
+		{"BOM", map[string]string{"x/SKILL.md": "\uFEFF" + ok}, "x", "byte order mark", ""},
+		{"NUL", map[string]string{"x/SKILL.md": ok + "a\x00b\n"}, "x", "NUL byte", ""},
+		{"not UTF-8", map[string]string{"x/SKILL.md": ok + "\xff\n"}, "x", "not UTF-8", ""},
+		{"skill end tag", map[string]string{"x/SKILL.md": ok + "</skill>\n"}, "x", "would break the skill's boundary", ""},
+		{"skill start tag", map[string]string{"x/SKILL.md": ok + "  <skill name=\"y\">\n"}, "x", "would break the skill's boundary", ""},
+		{"too large", map[string]string{"x/SKILL.md": ok + strings.Repeat("a", MaxSkillSize)}, "x", "over the limit of 65536", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -165,8 +172,12 @@ func TestBrokenSkills(t *testing.T) {
 			if s.Err == nil || !strings.Contains(s.Err.Error(), tt.wantErr) {
 				t.Fatalf("Err = %v, want it to contain %q", s.Err, tt.wantErr)
 			}
-			if !strings.Contains(s.Err.Error(), filepath.Join(lib.Dir, tt.dir, FileName)) {
-				t.Errorf("Err = %v, want the file's path in it", s.Err)
+			path := tt.path
+			if path == "" {
+				path = FileName
+			}
+			if !strings.Contains(s.Err.Error(), filepath.Join(lib.Dir, tt.dir, path)+": ") {
+				t.Errorf("Err = %v, want the path of %s in it", s.Err, path)
 			}
 			// A broken skill fails only the sets that list it.
 			if _, err := lib.Set([]string{"general"}); err != nil {
@@ -280,5 +291,132 @@ func TestExampleSkills(t *testing.T) {
 	}
 	if len(want) > 0 {
 		t.Errorf("example skills missing: %v", want)
+	}
+}
+
+// A skill with helper files loads them, hashes them with the skill, and keeps
+// them out of the reviewer's text.
+func TestHelperFiles(t *testing.T) {
+	body := skillMD("x", "- [B1] a rule.\n")
+	files := map[string]string{
+		"x/SKILL.md":                  body,
+		"x/scripts/estimate.py":       "print('a')\n",
+		"x/references/a.md":           "a",
+		"x/references/a/b.md":         "b",
+		"x/assets/data/table.csv":     "c",
+		"x/scripts/__pycache__/s.pyc": "ignored",
+		"x/scripts/.cache/state":      "ignored",
+		"x/references/.DS_Store":      "ignored",
+		"x/.git/HEAD":                 "ignored",
+		"plain/SKILL.md":              skillMD("plain", ""),
+	}
+	dir := skillsDir(t, files)
+	lib := mustLoad(t, dir)
+	s, _ := lib.Skill("x")
+	if s.Err != nil {
+		t.Fatal(s.Err)
+	}
+	var paths []string
+	for _, f := range s.Files {
+		paths = append(paths, f.Path)
+	}
+	// Sorted bytewise: a.md before a/b.md, though a directory walk gives a/ first.
+	if want := []string{"assets/data/table.csv", "references/a.md", "references/a/b.md", "scripts/estimate.py"}; !slices.Equal(paths, want) {
+		t.Errorf("files = %v, want %v", paths, want)
+	}
+	if s.FilesSize() != int64(len("print('a')\n")+3) {
+		t.Errorf("FilesSize = %d", s.FilesSize())
+	}
+	manifest := s.Manifest()
+	if !strings.HasSuffix(strings.SplitN(manifest, "\n", 2)[0], "  SKILL.md") || strings.Count(manifest, "\n") != 5 {
+		t.Errorf("Manifest =\n%s", manifest)
+	}
+	real, err := filepath.EvalSymlinks(filepath.Join(dir, "x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Dir != real || !filepath.IsAbs(s.Dir) {
+		t.Errorf("Dir = %q, want %q", s.Dir, real)
+	}
+	if p, _ := lib.Skill("plain"); p.Err != nil || len(p.Files) != 0 {
+		t.Errorf("a skill without helper files = %+v", p)
+	}
+
+	// A changed script changes the skill's SHA and the set's hash, not the text.
+	set, err := lib.Set([]string{"x", "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "x", "scripts", "estimate.py"), []byte("print('b')\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lib2 := mustLoad(t, dir)
+	s2, _ := lib2.Skill("x")
+	set2, err := lib2.Set([]string{"x", "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.SHA == s.SHA || set2.Hash == set.Hash {
+		t.Error("a changed script left the hashes as they were")
+	}
+	if set2.Text != set.Text {
+		t.Error("a changed script changed the reviewer's text")
+	}
+	// An ignored file changes nothing.
+	if err := os.WriteFile(filepath.Join(dir, "x", "scripts", "__pycache__", "s.pyc"), []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if set3, _ := mustLoad(t, dir).Set([]string{"x", "plain"}); set3.Hash != set2.Hash {
+		t.Error("an ignored file changed the set's hash")
+	}
+}
+
+// A symbolic link inside a skill is an error, never followed: it could point
+// outside the skills directory, or at a device that never ends.
+func TestSymlinksInSkill(t *testing.T) {
+	outside := skillsDir(t, map[string]string{"secret": "s", "lib/x.py": "x", "SKILL.md": skillMD("x", "")})
+	tests := []struct {
+		name, link, target, wantErr string
+	}{
+		{"SKILL.md", "SKILL.md", "SKILL.md", "SKILL.md: not a regular file"},
+		{"helper file", "scripts/secret", "secret", "scripts/secret: a symbolic link"},
+		{"helper directory", "scripts", "lib", "scripts: must be a directory"},
+		{"nested directory", "references/lib", "lib", "references/lib: a symbolic link"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{"x/references/r.md": "r"}
+			if tt.link != "SKILL.md" {
+				files["x/SKILL.md"] = skillMD("x", "")
+			}
+			dir := skillsDir(t, files)
+			link := filepath.Join(dir, "x", filepath.FromSlash(tt.link))
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(outside, tt.target), link); err != nil {
+				t.Skip("no symlinks:", err)
+			}
+			s, _ := mustLoad(t, dir).Skill("x")
+			if s.Err == nil || !strings.Contains(s.Err.Error(), tt.wantErr) {
+				t.Errorf("Err = %v, want it to contain %q", s.Err, tt.wantErr)
+			}
+			for _, f := range s.Files {
+				if strings.Contains(f.Path, "secret") || strings.Contains(f.Path, "x.py") {
+					t.Errorf("followed the link to %s", f.Path)
+				}
+			}
+		})
+	}
+}
+
+func TestTooManyHelperFiles(t *testing.T) {
+	files := map[string]string{"x/SKILL.md": skillMD("x", "")}
+	for i := 0; i <= MaxFiles; i++ {
+		files["x/references/f"+strconv.Itoa(i)+".md"] = "f"
+	}
+	s, _ := mustLoad(t, skillsDir(t, files)).Skill("x")
+	if s.Err == nil || !strings.Contains(s.Err.Error(), "more than 200 helper files") {
+		t.Errorf("Err = %v", s.Err)
 	}
 }

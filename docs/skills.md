@@ -1,7 +1,8 @@
 # Review skills
 
 What vidan's reviewer checks, and how, lives in skills: markdown files the
-reviewer is given before it reads a pull request. Each repository lists the
+reviewer is given before it reads a pull request, with the scripts and
+references they point to. Each repository lists the
 skills its pull requests are reviewed with, because each has its own product,
 tests and data.
 
@@ -15,6 +16,8 @@ from nowhere else: what a review checks is always text you chose.
 
 - Keep your skills directory in its own git repository: vidan does not version
   it.
+- A skill's scripts are code the reviewer may run with the reviewer's access,
+  and its references are text the reviewer reads: review them like code.
 - [`skills/`](../skills) in vidan's repository holds examples, such as
   `review-general` and `blast-radius`. vidan never reads them unless you point
   `skills_dir` there. Copy the ones you want into your directory and make them
@@ -48,8 +51,9 @@ skill that no repository lists does not stop it. When no repository has a
 
 ## A skill
 
-A skill is a directory named after the skill, holding one `SKILL.md`: the
-[Agent Skills](https://agentskills.io) format, of which vidan reads a subset.
+A skill is a directory named after the skill, holding one `SKILL.md` and, if
+it needs them, helper files: the [Agent Skills](https://agentskills.io) format,
+of which vidan reads a subset.
 
 ```markdown
 ---
@@ -76,10 +80,22 @@ Context the reviewer needs, in prose.
   Findings cite rules as `api-product/P1`. Indented items, items in fenced code
   blocks and other list items are prose. A skill may have no rules at all, for
   example one that only describes the product.
-- vidan reads only `SKILL.md`: any other file or directory in a skill's
-  directory is an error, so that nothing is silently left out of the review.
-  Names that start with a dot (`.git`) are ignored, and so are files at the
-  top of the skills directory (a README).
+- Besides `SKILL.md`, a skill may hold three directories of helper files:
+  `scripts/` (code the reviewer runs), `references/` (text it reads when
+  `SKILL.md` says to) and `assets/` (data, templates). Any other file or
+  directory in a skill's directory is an error, so that nothing is silently
+  left out of the review. Names that start with a dot (`.git`) and
+  `__pycache__` directories are ignored, and so are files at the top of the
+  skills directory (a README).
+- Helper files are regular files: a symbolic link or a device anywhere in a
+  skill is an error (a link could reach outside the skills directory). Every
+  name in a helper file's path uses only letters, digits, `.`, `_` and `-`,
+  and does not start with `.` or `-`. A skill has at most 200 helper files,
+  each at most 1 MiB, at most 8 MiB together.
+- Only `SKILL.md` goes into the reviewer's prompt; `SKILL.md` names the helper
+  files it needs, by their path in the skill. When the reviewer comes, it will
+  get a read-only copy of exactly the files vidan read and hashed, and nothing
+  else from the skills directory.
 - A `SKILL.md` is UTF-8 with LF line endings, at most 64 KiB, without a byte
   order mark, and without a line that is `<skill …>` or `</skill>`.
 
@@ -87,9 +103,14 @@ Context the reviewer needs, in prose.
 
 A repository's set is the text the reviewer is given: each listed skill's
 `SKILL.md`, in the listed order, between `<skill name="…">` and `</skill>`
-lines, the skills separated by an empty line. It is at most 256 KiB. Its hash,
-the SHA-256 of that text, identifies the set: the same skills in the same
-order give the same hash, and any change gives a new one.
+lines, the skills separated by an empty line. It is at most 256 KiB.
+
+A skill's SHA is the SHA-256 of its manifest: one `<sha256>  <path>` line per
+file (the `sha256sum` format), `SKILL.md` first, then the helper files sorted
+by path. The set's hash is the SHA-256 of its text followed by one
+`<skill SHA>  <name>` line per skill, in order. So the same skills in the same
+order give the same hash, and any change gives a new one, a changed script
+included, even though the text stays the same.
 
 ## `vidan skills`
 
@@ -97,10 +118,10 @@ order give the same hash, and any change gives a new one.
 $ vidan skills
 skills dir: /home/me/vidan-skills
 
-REPO      SKILL           SHA       RULES  SIZE
-acme/api  api-product     5e6f7a8b  2      1.2 KB
-          review-general  1a2b3c4d  4      1.6 KB
-          blast-radius    9f8e7d6c  3      2.4 KB
+REPO      SKILL           SHA       RULES  SIZE    FILES
+acme/api  api-product     5e6f7a8b  2      1.2 KB  -
+          review-general  1a2b3c4d  4      1.6 KB  -
+          blast-radius    9f8e7d6c  3      2.4 KB  3, 21.4 KB
           set 3a4b5c6d                     5.3 KB
 
 not used by any repository: draft-ideas

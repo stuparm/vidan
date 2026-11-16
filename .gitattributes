@@ -1,2 +1,4 @@
 # A skill's bytes are part of its hash: keep them LF everywhere.
 skills/** text eol=lf
+# Assets may be binary: never convert their line endings.
+skills/*/assets/** -text

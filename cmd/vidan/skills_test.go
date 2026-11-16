@@ -32,10 +32,11 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 func TestPrintSkills(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
-		"review-general/SKILL.md": skillMD("review-general", "- [G1] a\n- [G2] b\n"),
-		"blast-radius/SKILL.md":   skillMD("blast-radius", "- [B1] our profiler\n- [B2] our metrics\n"),
-		"unused/SKILL.md":         skillMD("unused", ""),
-		"draft/SKILL.md":          "# no frontmatter yet\n",
+		"review-general/SKILL.md":   skillMD("review-general", "- [G1] a\n- [G2] b\n"),
+		"blast-radius/SKILL.md":     skillMD("blast-radius", "- [B1] our profiler\n- [B2] our metrics\n"),
+		"blast-radius/scripts/q.py": "print(1)\n",
+		"unused/SKILL.md":           skillMD("unused", ""),
+		"draft/SKILL.md":            "# no frontmatter yet\n",
 	})
 	lib, err := skillset.Load(dir)
 	if err != nil {
@@ -51,8 +52,9 @@ func TestPrintSkills(t *testing.T) {
 	rg, _ := lib.Skill("review-general")
 	for _, want := range []string{
 		"skills dir: " + dir,
-		"REPO SKILL SHA RULES SIZE",
+		"REPO SKILL SHA RULES SIZE FILES",
 		"acme/api review-general " + rg.SHA[:8] + " 2",
+		" 1, 9 B ",
 		"set " + set.Hash[:8],
 		"acme/web review-general " + rg.SHA[:8],
 		"ghost missing draft broken no set: see the errors",

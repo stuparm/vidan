@@ -95,7 +95,7 @@ func printSkills(out io.Writer, lib skillset.Library, repos []repoSkills) error 
 	used := make(map[string]bool)
 	if len(repos) > 0 {
 		w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "\nREPO\tSKILL\tSHA\tRULES\tSIZE")
+		fmt.Fprintln(w, "\nREPO\tSKILL\tSHA\tRULES\tSIZE\tFILES")
 		for _, r := range repos {
 			repo := r.Name
 			for _, name := range r.Skills {
@@ -103,21 +103,21 @@ func printSkills(out io.Writer, lib skillset.Library, repos []repoSkills) error 
 				s, ok := lib.Skill(name)
 				switch {
 				case !ok:
-					fmt.Fprintf(w, "%s\t%s\tmissing\t\t\n", repo, name)
+					fmt.Fprintf(w, "%s\t%s\tmissing\t\t\t\n", repo, name)
 				case s.Err != nil:
-					fmt.Fprintf(w, "%s\t%s\tbroken\t\t\n", repo, name)
+					fmt.Fprintf(w, "%s\t%s\tbroken\t\t\t\n", repo, name)
 				default:
-					fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\n", repo, name, s.SHA[:8], len(s.Rules), size(len(s.Raw)))
+					fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n", repo, name, s.SHA[:8], len(s.Rules), size(len(s.Raw)), files(s))
 				}
 				repo = ""
 			}
 			set, err := lib.Set(r.Skills)
 			if err != nil {
-				fmt.Fprintf(w, "\tno set: see the errors\t\t\t\n")
+				fmt.Fprintf(w, "\tno set: see the errors\t\t\t\t\n")
 				errs = append(errs, fmt.Errorf("%s: %w", r.Name, err))
 				continue
 			}
-			fmt.Fprintf(w, "\tset %s\t\t\t%s\n", set.Hash[:8], size(len(set.Text)))
+			fmt.Fprintf(w, "\tset %s\t\t\t%s\t\n", set.Hash[:8], size(len(set.Text)))
 		}
 		if err := w.Flush(); err != nil {
 			return err
@@ -167,6 +167,14 @@ func skillSets(cfg config.Config) (map[string]skillset.Set, error) {
 		sets[r.Name] = set
 	}
 	return sets, errors.Join(errs...)
+}
+
+// files says how many helper files a skill has and their size, "-" for none.
+func files(s skillset.Skill) string {
+	if len(s.Files) == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%d, %s", len(s.Files), size(int(s.FilesSize())))
 }
 
 // size writes a byte count the way people read it: 812 B, 6.2 KB.
