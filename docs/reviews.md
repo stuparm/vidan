@@ -69,8 +69,9 @@ vidan review --dry-run --merged https://github.com/acme/api/pull/98
 ```
 
 `vidan review` reviews one pull request named by its URL, outside the queue.
-For now it only checks everything a review needs and prints what it would
-review (`--dry-run`); the review itself comes next.
+For now it checks everything a review needs and prints what it would review
+(`--dry-run`), and without `--dry-run` prepares the run (below); the reviewer
+itself comes next.
 
 - The URL is a pull request's page, `https://github.com/<owner>/<repo>/pull/<number>`,
   optionally with a tab (`/files`, `/commits`, `/checks`, `/changes`), a query
@@ -87,3 +88,27 @@ review (`--dry-run`); the review itself comes next.
   is the repository, that the CLI's version is within `min_version` and
   `max_version`, and that the login in `config_dir` belongs to `expect_org`.
   It reads the pull request with one GitHub API call and writes nothing.
+
+### The run
+
+Without `--dry-run`, `vidan review` prepares a run in
+`<state dir>/runs/<time>-<owner>-<repo>-<number>-<head>/`:
+
+- `checkout/`: the pull request's head, checked out as a worktree of
+  `local_dir`. Only what the clone lacks is fetched (the head and base
+  commits, by SHA, over HTTPS with vidan's GitHub token); no branch or ref is
+  created and no `FETCH_HEAD` written, and the clone's branches, index and
+  working tree are never touched. The clone's hooks do not run, and symbolic
+  links are checked out as plain files. The files that instruct coding agents
+  (`CLAUDE.md`, `AGENTS.md`, `.mcp.json`, and everything under `.claude/` and
+  `.cursor/`, at any depth) are restored from the merge base, so that a pull
+  request cannot change what the reviewer is told. The worktree is removed at
+  the end unless `--keep`; worktrees left by a run that died are removed by
+  the next one.
+- `context/`: `pr.json` (the pull request in the shape `gh pr view --json`
+  prints, with its commits), `pr.diff` (merge base to head, at most 4 MiB:
+  a bigger pull request is refused) and `meta.json` (what was reviewed, as of
+  when, and from which commits).
+
+git runs with your global and system git configuration ignored, so a URL
+rewrite there does not apply; the clone's own `.git/config` does.

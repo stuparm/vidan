@@ -19,13 +19,16 @@ import (
 )
 
 // runReview reviews one pull request named by its URL, outside the queue.
-// So far it only checks everything a review needs and prints what it would
-// review (-dry-run).
+// So far it checks everything a review needs, prints what it would review,
+// and, without -dry-run, prepares the run: the pull request checked out as a
+// worktree of the local clone and the context snapshot. The reviewer itself
+// comes next.
 func runReview(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("review", flag.ContinueOnError)
 	merged := flags.Bool("merged", false, "allow a merged pull request; it is reviewed as of its merge")
 	asOfFlag := flags.String("as-of", "", "review as of this UTC time (RFC 3339) instead")
 	dryRun := flags.Bool("dry-run", false, "check and describe the review, run nothing")
+	keep := flags.Bool("keep", false, "keep the worktree after the run (it is removed by default)")
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "usage: vidan review [flags] https://github.com/<owner>/<repo>/pull/<number>")
 		flags.PrintDefaults()
@@ -40,10 +43,6 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 			return fmt.Errorf("--as-of %q is not an RFC 3339 time such as 2026-10-19T12:00:00Z", *asOfFlag)
 		}
 	}
-	if !*dryRun {
-		return errors.New("only --dry-run exists so far: vidan review checks and describes a review but runs none yet")
-	}
-
 	repo, number, err := github.ParsePullURL(url)
 	if err != nil {
 		return err
@@ -142,7 +141,6 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	fmt.Fprintf(out, "skills        %s\n", setLine)
 	fmt.Fprintf(out, "local clone   %s\n", localLine)
 	fmt.Fprintf(out, "claude        %s\n", claudeLine)
-	fmt.Fprintf(out, "next          check %s out as a worktree of the local clone, then review it (not built yet)\n", shortSHA(pr.Head.SHA))
 	if len(problems) > 0 {
 		fmt.Fprintln(out)
 		for _, p := range problems {
@@ -150,6 +148,35 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return fmt.Errorf("%d problem(s): the review cannot run", len(problems))
 	}
+	if *dryRun {
+		fmt.Fprintf(out, "next          check %s out as a worktree of the local clone, then review it\n", shortSHA(pr.Head.SHA))
+		return nil
+	}
+
+	stateDir, err := config.StateDir()
+	if err != nil {
+		return err
+	}
+	started := time.Now()
+	run, err := oneshot.Prepare(ctx, oneshot.Input{
+		StateDir: stateDir, Repo: name, PR: pr, Target: target, LocalDir: r.LocalDir,
+		Fetcher: checkout.Fetcher{URL: "https://github.com/" + name + ".git", Token: token},
+		Version: version, Now: now,
+	})
+	if err != nil {
+		return fmt.Errorf("preparing the run: %w", err)
+	}
+	fmt.Fprintf(out, "run           %s (prepared in %s)\n", run.Dir, time.Since(started).Round(100*time.Millisecond))
+	fmt.Fprintf(out, "context       %s: pr.json, pr.diff, meta.json (merge base %s)\n", run.Context, shortSHA(run.MergeBase))
+	if *keep {
+		fmt.Fprintf(out, "checkout      %s (kept; remove with: git -C %s worktree remove --force %s)\n", run.Checkout, run.LocalDir, run.Checkout)
+	} else {
+		if err := run.Cleanup(ctx); err != nil {
+			return fmt.Errorf("removing the worktree: %w", err)
+		}
+		fmt.Fprintf(out, "checkout      %s (removed)\n", run.Checkout)
+	}
+	fmt.Fprintln(out, "next          the reviewer is not built yet")
 	return nil
 }
 
