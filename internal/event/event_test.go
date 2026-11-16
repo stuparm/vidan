@@ -31,7 +31,7 @@ func TestValidate(t *testing.T) {
 		{"no dedup key", func(e *Event) { e.DedupKey = "" }, "dedup_key is empty"},
 		{"no type", func(e *Event) { e.Type = "" }, "type is empty"},
 		{"schema version 0", func(e *Event) { e.SchemaVersion = 0 }, "schema_version 0"},
-		{"unknown source", func(e *Event) { e.Source = "slack" }, `source "slack"`},
+		{"unknown source", func(e *Event) { e.Source = "chat" }, `source "chat"`},
 		{"unnamed trigger", func(e *Event) { e.Source = TriggerSource("") }, `source "trigger:"`},
 		{"no actor", func(e *Event) { e.Actor = "" }, "actor is empty"},
 		{"unknown agent", func(e *Event) { e.Agent = "bot" }, `agent "bot"`},
@@ -51,7 +51,7 @@ func TestValidate(t *testing.T) {
 }
 
 func TestNamedSourcesAreValid(t *testing.T) {
-	for _, s := range []Source{TriggerSource("slack"), TriggerSource("cli"), OutcomeSource("incidents")} {
+	for _, s := range []Source{TriggerSource("chat"), TriggerSource("cli"), OutcomeSource("incidents")} {
 		e := validEvent()
 		e.Source = s
 		if err := e.Validate(); err != nil {
