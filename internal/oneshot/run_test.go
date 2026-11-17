@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,5 +98,135 @@ func TestPrepare(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(run.Context, "meta.json")); err != nil {
 		t.Error("the context went with the worktree")
+	}
+}
+
+// prepareIn prepares a run of head in state, as of now, on clone.
+func prepareIn(t *testing.T, state, clone, base, head string, now time.Time) (Run, error) {
+	t.Helper()
+	pr := github.PullRequest{Number: 42, Title: "t", State: "open", HTMLURL: "https://github.com/acme/api/pull/42",
+		User: github.User{Login: "dev"}, Head: github.Branch{Ref: "feature", SHA: head}, Base: github.Branch{Ref: "main", SHA: base}}
+	return Prepare(context.Background(), Input{StateDir: state, Repo: "acme/api", PR: pr,
+		Target: Target{Kind: KindOpen, At: now, AtFrom: AtNow}, LocalDir: clone, Version: "test", Now: now})
+}
+
+func TestPrepareLeavesLiveRunsAlone(t *testing.T) {
+	clone, base, head := newClone(t)
+	state := t.TempDir()
+	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	a, err := prepareIn(t, state, clone, base, head, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second run of the same head in the same second: its own directory,
+	// and a's worktree survives its Prepare.
+	b, err := prepareIn(t, state, clone, base, head, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.ID != a.ID+"-2" || b.Dir == a.Dir {
+		t.Errorf("second run %s in %s; want %s-2", b.ID, b.Dir, a.ID)
+	}
+	if _, err := os.Stat(filepath.Join(a.Checkout, "a.go")); err != nil {
+		t.Errorf("a live run's worktree was removed: %v", err)
+	}
+	// A run that died (its lock released, its worktree left) is cleaned up
+	// by the next Prepare.
+	b.lock.release()
+	c, err := prepareIn(t, state, clone, base, head, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(b.Checkout); !os.IsNotExist(err) {
+		t.Errorf("a dead run's worktree is still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(a.Checkout, "a.go")); err != nil {
+		t.Errorf("a live run's worktree was removed by the third Prepare: %v", err)
+	}
+	for _, r := range []Run{a, c} {
+		if err := r.Cleanup(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Cleanup(context.Background()); err != nil {
+			t.Errorf("a second Cleanup: %v", err)
+		}
+	}
+	if live(a.Dir) || live(c.Dir) {
+		t.Error("a cleaned-up run still holds its lock")
+	}
+}
+
+func TestPrepareConcurrently(t *testing.T) {
+	clone, base, head := newClone(t)
+	gitIn(t, clone, "checkout", "-q", "-b", "other", base)
+	if err := os.WriteFile(filepath.Join(clone, "b.go"), []byte("package a // other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, clone, "add", "-A")
+	gitIn(t, clone, "commit", "-q", "-m", "other")
+	other := gitIn(t, clone, "rev-parse", "HEAD")
+	gitIn(t, clone, "checkout", "-q", "main")
+
+	state := t.TempDir()
+	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	heads := []string{head, head, head, other, other}
+	runs := make([]Run, len(heads))
+	errs := make([]error, len(heads))
+	var wg sync.WaitGroup
+	for i, h := range heads {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runs[i], errs[i] = prepareIn(t, state, clone, base, h, now)
+		}()
+	}
+	wg.Wait()
+	ids := map[string]bool{}
+	for i, r := range runs {
+		if errs[i] != nil {
+			t.Fatalf("Prepare %d: %v", i, errs[i])
+		}
+		ids[r.ID] = true
+		want := "a.go"
+		if heads[i] == other {
+			want = "b.go"
+		}
+		if _, err := os.Stat(filepath.Join(r.Checkout, want)); err != nil {
+			t.Errorf("run %s lacks %s: %v", r.ID, want, err)
+		}
+	}
+	if len(ids) != len(heads) {
+		t.Errorf("run IDs %v are not all different", ids)
+	}
+	listed := gitIn(t, clone, "worktree", "list", "--porcelain")
+	for _, r := range runs {
+		real, _ := filepath.EvalSymlinks(r.Checkout)
+		if !strings.Contains(listed, real) {
+			t.Errorf("git worktree list lacks %s", r.Checkout)
+		}
+	}
+	for _, r := range runs {
+		if err := r.Cleanup(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}
+	if left := gitIn(t, clone, "worktree", "list"); strings.Count(left, "\n") != 0 {
+		t.Errorf("worktrees left:\n%s", left)
+	}
+}
+
+func TestPrepareFailureLeavesNothing(t *testing.T) {
+	clone, base, _ := newClone(t)
+	state := t.TempDir()
+	missing := strings.Repeat("d", 40) // a head the clone lacks, from a remote that does not exist
+	pr := github.PullRequest{Number: 42, State: "open", Head: github.Branch{Ref: "x", SHA: missing}, Base: github.Branch{Ref: "main", SHA: base}}
+	_, err := Prepare(context.Background(), Input{StateDir: state, Repo: "acme/api", PR: pr, LocalDir: clone, Version: "test",
+		Target: Target{Kind: KindOpen, At: time.Now(), AtFrom: AtNow}, Now: time.Now(),
+		Fetcher: checkout.Fetcher{URL: "file://" + filepath.Join(t.TempDir(), "none.git")}})
+	if err == nil {
+		t.Fatal("Prepare of a head no one has succeeded")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(state, "runs")); len(entries) != 0 {
+		t.Errorf("a failed Prepare left %d run directories", len(entries))
 	}
 }

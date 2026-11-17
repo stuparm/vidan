@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -45,5 +46,23 @@ func TestParseWithURL(t *testing.T) {
 func TestClean(t *testing.T) {
 	if got := clean("fix‮(evil)\x1b[2Jdone\n"); got != "fix(evil)[2Jdone" {
 		t.Errorf("clean = %q", got)
+	}
+}
+
+func TestLockDaemon(t *testing.T) {
+	dir := t.TempDir()
+	unlock, err := lockDaemon(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockDaemon(dir); err == nil || !strings.Contains(err.Error(), "another vidan run is running") {
+		t.Errorf("second lock = %v, want refused", err)
+	}
+	unlock()
+	unlock2, err := lockDaemon(dir)
+	if err != nil {
+		t.Errorf("lock after release = %v", err)
+	} else {
+		unlock2()
 	}
 }

@@ -1,5 +1,7 @@
 package event
 
+import "fmt"
+
 // A reviewer's run reports findings and sections, one event each, in the
 // batch that finishes the run. These types are also the reviewer's output
 // types (package reviewer aliases them), so a change to them is a new schema
@@ -13,6 +15,9 @@ const (
 	// Its subject carries the run ID; sections keep the order of the journal.
 	TypeSectionReported Type = "section.reported"
 )
+
+// FindingID names the nth finding of a run, from 1.
+func FindingID(runID string, n int) string { return fmt.Sprintf("%s/f%d", runID, n) }
 
 // ReportTypes are the event types that carry what a reviewer wrote. They are
 // large, and only readers of reviews need them.

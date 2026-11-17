@@ -18,7 +18,9 @@ import (
 const DiffLimit = 4 << 20
 
 // Run is a prepared review: its directory, the pull request's code checked
-// out, and the context snapshot the reviewer reads.
+// out, and the context snapshot the reviewer reads. A run holds a lock on
+// its directory from Prepare until Cleanup, so that another run's Prepare
+// never removes its worktree.
 type Run struct {
 	ID  string
 	Dir string
@@ -30,6 +32,8 @@ type Run struct {
 	Tmp       string
 	MergeBase string
 	LocalDir  string
+
+	lock *runLock
 }
 
 // Input is what Prepare needs.
@@ -42,6 +46,9 @@ type Input struct {
 	Fetcher  checkout.Fetcher
 	Version  string // vidan's
 	Now      time.Time
+	// ID names the run; RunID's when empty. If a directory of that name
+	// exists, the run's ID gets a suffix.
+	ID string
 }
 
 // RunID names a run: when it was prepared, the repository, the number and
@@ -56,19 +63,36 @@ func RunID(now time.Time, repo string, number int, head string) string {
 // Prepare makes the run's directory under the state dir, checks the pull
 // request's head out as a worktree of the local clone (fetching the head and
 // base commits if the clone lacks them), and writes the context snapshot.
-// Worktrees of earlier runs that died are removed first. On error no
-// worktree is left in the clone; fetched commits stay in its object store.
+// Worktrees of earlier runs that died are removed first; a live run's, in
+// this process or another, is left alone. On error neither a worktree nor
+// the run's directory is left, and the run's lock is released; fetched
+// commits stay in the clone's object store.
 func Prepare(ctx context.Context, in Input) (Run, error) {
 	runs := filepath.Join(in.StateDir, "runs")
-	id := RunID(in.Now, in.Repo, in.PR.Number, in.PR.Head.SHA)
-	r := Run{ID: id, Dir: filepath.Join(runs, id), LocalDir: in.LocalDir}
-	r.Context, r.Checkout, r.Tmp = filepath.Join(r.Dir, "context"), filepath.Join(r.Dir, "checkout"), filepath.Join(r.Dir, "tmp")
-
-	stale, err := checkout.StaleWorktrees(ctx, in.LocalDir, runs)
+	id := in.ID
+	if id == "" {
+		id = RunID(in.Now, in.Repo, in.PR.Number, in.PR.Head.SHA)
+	}
+	r, err := newRun(runs, id, in.LocalDir)
 	if err != nil {
 		return Run{}, err
 	}
-	for _, wt := range stale {
+	prepared := false
+	defer func() {
+		if !prepared { // nothing of a run that never ran is kept
+			_ = os.RemoveAll(r.Dir)
+			r.lock.release()
+		}
+	}()
+
+	wts, err := checkout.WorktreesUnder(ctx, in.LocalDir, runs)
+	if err != nil {
+		return Run{}, err
+	}
+	for _, wt := range wts {
+		if live(filepath.Dir(wt)) {
+			continue
+		}
 		if err := checkout.RemoveWorktree(ctx, in.LocalDir, wt); err != nil {
 			return Run{}, fmt.Errorf("removing the worktree of an earlier run: %w", err)
 		}
@@ -98,15 +122,25 @@ func Prepare(ctx context.Context, in Input) (Run, error) {
 		return Run{}, err
 	}
 	if err := writeContext(r, in, diff, commits); err != nil {
-		_ = r.Cleanup(context.WithoutCancel(ctx))
+		_ = r.removeWorktree(context.WithoutCancel(ctx))
 		return Run{}, err
 	}
+	prepared = true
 	return r, nil
 }
 
-// Cleanup removes the run's worktree from the local clone. The run's
-// directory, with its context snapshot, stays.
+// Cleanup removes the run's worktree from the local clone and releases the
+// run's lock. The run's directory, with its context snapshot, stays. It may
+// be called more than once.
 func (r Run) Cleanup(ctx context.Context) error {
+	err := r.removeWorktree(ctx)
+	if err == nil {
+		r.lock.release()
+	}
+	return err
+}
+
+func (r Run) removeWorktree(ctx context.Context) error {
 	if _, err := os.Stat(r.Checkout); err != nil {
 		return nil
 	}

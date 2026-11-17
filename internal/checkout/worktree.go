@@ -185,10 +185,11 @@ func RemoveWorktree(ctx context.Context, dir, at string) error {
 	return err
 }
 
-// StaleWorktrees lists the clone's worktrees under root (vidan's run
-// directories) whose directory still exists, so that a run that died can be
-// cleaned up. Worktrees elsewhere are never touched.
-func StaleWorktrees(ctx context.Context, dir, root string) ([]string, error) {
+// WorktreesUnder lists the clone's worktrees under root (vidan's run
+// directories) whose directory still exists, so that runs that died can be
+// cleaned up. Which of them are live is the caller's to know; worktrees
+// elsewhere are never listed.
+func WorktreesUnder(ctx context.Context, dir, root string) ([]string, error) {
 	out, err := git(ctx, dir, "worktree", "list", "--porcelain")
 	if err != nil {
 		return nil, err
@@ -217,6 +218,9 @@ func StaleWorktrees(ctx context.Context, dir, root string) ([]string, error) {
 	return stale, nil
 }
 
+// ErrDiffTooLarge is returned by Diff for a diff over its limit.
+var ErrDiffTooLarge = errors.New("the diff is too large")
+
 // Diff returns the diff from base to head, as git prints it with no
 // external diff or text conversion, and fails when it is over limit bytes.
 func Diff(ctx context.Context, dir, base, head string, limit int) ([]byte, error) {
@@ -225,7 +229,7 @@ func Diff(ctx context.Context, dir, base, head string, limit int) ([]byte, error
 		return nil, err
 	}
 	if len(out) > limit {
-		return nil, fmt.Errorf("the diff is %d bytes, over the limit of %d", len(out), limit)
+		return nil, fmt.Errorf("%w: %d bytes, over the limit of %d", ErrDiffTooLarge, len(out), limit)
 	}
 	return out, nil
 }

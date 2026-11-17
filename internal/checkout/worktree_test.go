@@ -144,9 +144,9 @@ func TestWorktreeFromClone(t *testing.T) {
 		t.Errorf("Commits = %+v, %v", commits, err)
 	}
 
-	stale, err := StaleWorktrees(ctx, local, runs)
+	stale, err := WorktreesUnder(ctx, local, runs)
 	if err != nil || len(stale) != 1 {
-		t.Fatalf("StaleWorktrees = %v, %v", stale, err)
+		t.Fatalf("WorktreesUnder = %v, %v", stale, err)
 	}
 	if err := RemoveWorktree(ctx, local, at); err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func TestWorktreeFromClone(t *testing.T) {
 	if _, err := os.Stat(at); err == nil {
 		t.Error("the worktree directory is still there")
 	}
-	if stale, _ := StaleWorktrees(ctx, local, runs); len(stale) != 0 {
+	if stale, _ := WorktreesUnder(ctx, local, runs); len(stale) != 0 {
 		t.Errorf("after removal: %v", stale)
 	}
 }

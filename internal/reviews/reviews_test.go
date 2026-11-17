@@ -277,6 +277,16 @@ func TestDaemonRuns(t *testing.T) {
 	if id, err := Latest(ctx, j, "ACME/api", 7); err != nil || id != "run1" {
 		t.Errorf("Latest = %q, %v; want run1", id, err)
 	}
+	// A later failed run does not hide the last good review.
+	later := failed("run3")
+	later.StartedAt = t0.Add(3 * time.Hour)
+	record(t, j, later)
+	if err := Sync(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := Latest(ctx, j, "acme/api", 7); err != nil || id != "run1" {
+		t.Errorf("Latest after a failed run = %q, %v; want run1", id, err)
+	}
 	if _, err := Latest(ctx, j, "acme/api", 8); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Latest of #8 = %v, want ErrNotFound", err)
 	}

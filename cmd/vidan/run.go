@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/github"
 	"github.com/stuparm/vidan/internal/journal"
+	"github.com/stuparm/vidan/internal/oneshot"
 	"github.com/stuparm/vidan/internal/poller"
 	"github.com/stuparm/vidan/internal/scheduler"
 )
@@ -22,6 +24,11 @@ import (
 // runDaemon watches GitHub until it receives SIGINT or SIGTERM. Discovery
 // (search) and tracking (GraphQL) run on their own schedules and spend
 // separate rate-limit budgets, so a rate limit delays only its own activity.
+// Reviews run within the tick that follows a tracking pass, one at a time,
+// and the passes wait for them.
+//
+// The first signal stops a review in progress (it is recorded as abandoned
+// and its worktree removed) and then vidan; a second one kills it at once.
 func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	once := flags.Bool("once", false, "run one discovery pass, one tracking pass and one review tick, then exit")
@@ -29,8 +36,12 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+	go func() {
+		<-ctx.Done()
+		stop() // the next signal is not caught: it kills
+	}()
 
 	cfgPath, err := config.Path()
 	if err != nil {
@@ -41,10 +52,25 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		return err
 	}
 	// Every reviewed repository's skills must load before anything else runs.
-	// For now they are only checked: the no-op reviewer reads no skills.
 	sets, err := skillSets(cfg)
 	if err != nil {
 		return err
+	}
+	// Only one daemon schedules: a second one would abandon the run the
+	// first is reviewing and review its head again.
+	stateDir, err := config.StateDir()
+	if err != nil {
+		return err
+	}
+	unlock, err := lockDaemon(stateDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if cfg.Review.Reviewer == config.ReviewerClaude {
+		if err := preflight(ctx, cfg); err != nil {
+			return err
+		}
 	}
 	token, err := github.Token(ctx)
 	if err != nil {
@@ -103,17 +129,26 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		if count == config.Unlimited {
 			count = scheduler.Unlimited
 		}
-		sched = scheduler.New(j, scheduler.Noop{}, scheduler.Settings{
+		var reviewer scheduler.Reviewer = scheduler.Noop{}
+		if cfg.Review.Reviewer == config.ReviewerClaude {
+			reviewer = &oneshot.Daemon{Config: cfg, GitHub: gh, Token: token, StateDir: stateDir, Version: version, Sets: sets}
+		}
+		newID := func(repo string, pr int, head string, at time.Time) string { return oneshot.RunID(at, repo, pr, head) }
+		sched = scheduler.New(j, reviewer, scheduler.Settings{
 			Budget: scheduler.Budget{Count: count, Interval: time.Duration(cfg.Review.ReviewInterval)},
 			Quiet:  time.Duration(cfg.Review.Quiet),
-			Start:  gh.Now(),
-		}, map[string]string{"vidan": version}, gh.Now, log)
+		}, map[string]string{"vidan": version}, gh.Now, newID, log)
 		if err := scheduler.SaveSettings(ctx, j, sched.Settings()); err != nil {
 			return err
 		}
 		s := sched.Settings()
-		log.Info("reviews scheduled", "reviewer", s.Reviewer, "review_count", s.Budget.Count,
-			"review_interval", cfg.Review.ReviewInterval.String(), "quiet", cfg.Review.Quiet.String())
+		attrs := []any{"reviewer", s.Reviewer, "review_count", s.Budget.Count,
+			"review_interval", cfg.Review.ReviewInterval.String(), "quiet", cfg.Review.Quiet.String()}
+		if cfg.Review.Reviewer == config.ReviewerClaude && count > 0 {
+			attrs = append(attrs, "worst_case", fmt.Sprintf("at most %d reviews per %s, up to $%.2f",
+				count, cfg.Review.ReviewInterval, float64(count)*cfg.Review.Claude.MaxBudgetUSD))
+		}
+		log.Info("reviews scheduled", attrs...)
 	}
 	// tick runs the scheduler once, unless what it would decide on is stale
 	// or incomplete.
@@ -133,8 +168,19 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 			log.Warn("open review runs finished as abandoned", "runs", res.Abandoned)
 		}
 		if r := res.Run; r != nil {
-			log.Info("review run", "pr", fmt.Sprintf("%s#%d", r.Repo, r.PR), "head", r.Head, "reviewer", r.Reviewer,
-				"status", res.Status, "runs_in_interval", res.Plan.RunsInInterval+1, "review_count", sched.Settings().Budget.Count)
+			attrs := []any{"pr", fmt.Sprintf("%s#%d", r.Repo, r.PR), "head", r.Head, "reviewer", r.Reviewer, "run", r.ID,
+				"status", res.Status, "runs_in_window", res.Plan.RunsInWindow + 1, "review_count", sched.Settings().Budget.Count}
+			if o := res.Outcome; o != nil {
+				f := o.Finished
+				attrs = append(attrs, "error_kind", f.ErrorKind, "error", f.Error, "findings", len(o.Findings),
+					"turns", f.Turns, "cost_usd", f.CostUSD, "duration", (time.Duration(f.DurationMS) * time.Millisecond).Round(time.Second).String())
+			}
+			log.Info("review run", attrs...)
+		}
+		if errors.Is(err, scheduler.ErrHalted) {
+			log.Error("reviews halted: no review starts until vidan restarts; discovery and tracking go on", "err", err)
+			sched = nil
+			return nil
 		}
 		return err
 	}
@@ -230,4 +276,44 @@ func delay(every time.Duration, err error) time.Duration {
 func logTracking(log *slog.Logger, res poller.TrackResult) {
 	log.Info("tracking pass", "tracked", res.Tracked, "events", res.Events, "closed", res.Closed,
 		"unwatched", res.Unwatched, "graphql_cost", res.Cost, "graphql_remaining", res.Remaining)
+}
+
+// preflight checks, before the daemon reviews with Claude, what every
+// reviewed repository's review needs and the CLI; any problem refuses the
+// start, so that a broken environment cannot fail every review.
+func preflight(ctx context.Context, cfg config.Config) error {
+	var problems []string
+	for _, name := range cfg.GitHub.RepoNames() {
+		r := cfg.GitHub.Repos[name]
+		if r.Review == nil {
+			continue
+		}
+		for _, p := range oneshot.CheckRepo(ctx, cfg, name, r, r.Review.Skills).Problems {
+			problems = append(problems, name+": "+p)
+		}
+	}
+	problems = append(problems, oneshot.CheckCLI(ctx, *cfg.Review.Claude).Problems...)
+	if len(problems) > 0 {
+		return fmt.Errorf("vidan cannot review with claude:\n  %s", strings.Join(problems, "\n  "))
+	}
+	return nil
+}
+
+// lockDaemon takes the daemon's lock in the state directory, without
+// waiting, and returns its release. The kernel releases the lock when the
+// process dies.
+func lockDaemon(stateDir string) (func(), error) {
+	path := filepath.Join(stateDir, "run.lock")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("another vidan run is running (it holds %s)", path)
+		}
+		return nil, fmt.Errorf("locking %s: %w", path, err)
+	}
+	return func() { f.Close() }, nil
 }

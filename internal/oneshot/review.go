@@ -34,6 +34,8 @@ type ReviewInput struct {
 	Set        skillset.Set
 	Claude     config.Claude
 	CLIVersion string // checked before the run
+	// StartedAt is the run's start, to the second; now when zero.
+	StartedAt time.Time
 	// Progress receives one line per tool call; nil for none.
 	Progress io.Writer
 }
@@ -48,7 +50,7 @@ func CheckSkills(set skillset.Set) error {
 		}
 	}
 	if len(names) > 0 {
-		return fmt.Errorf("%s run(s) scripts, and the reviewer gets no tools for them yet: leave them out with --skills", strings.Join(names, ", "))
+		return fmt.Errorf("%s run(s) scripts, and the reviewer gets no tools for them yet: leave them out (vidan review --skills, or the repository's skills in the configuration)", strings.Join(names, ", "))
 	}
 	return nil
 }
@@ -62,14 +64,7 @@ func CheckSkills(set skillset.Set) error {
 // status and error kind set and what the session got done, and it is saved
 // as result.json then too, so that the run can be recorded.
 func Review(ctx context.Context, in ReviewInput) (reviewer.Report, error) {
-	r := reviewer.Report{
-		RunID: in.Run.ID, Reviewer: reviews.Reviewer, Repo: in.Repo, Number: in.PR.Number, Title: in.PR.Title, URL: in.PR.HTMLURL,
-		Kind: in.Target.Kind, HeadSHA: in.PR.Head.SHA, MergeBase: in.Run.MergeBase, ReviewAt: in.Target.At.UTC(),
-		SetHash: in.Set.Hash, CLIVersion: in.CLIVersion, StartedAt: time.Now().UTC().Truncate(time.Second),
-	}
-	for _, s := range in.Set.Skills {
-		r.Skills = append(r.Skills, s.Name)
-	}
+	r := newReport(in)
 	dir := filepath.Join(in.Run.Dir, "review")
 	err := review(ctx, in, dir, &r)
 	r.Status, r.ErrorKind = outcome(ctx, err)
@@ -81,6 +76,24 @@ func Review(ctx context.Context, in ReviewInput) (reviewer.Report, error) {
 		err = errors.Join(err, fmt.Errorf("saving the result: %w", serr))
 	}
 	return r, err
+}
+
+// newReport is the report of a run before it ran: what it reviews, and with
+// what.
+func newReport(in ReviewInput) reviewer.Report {
+	started := in.StartedAt
+	if started.IsZero() {
+		started = time.Now()
+	}
+	r := reviewer.Report{
+		RunID: in.Run.ID, Reviewer: reviews.Reviewer, Repo: in.Repo, Number: in.PR.Number, Title: in.PR.Title, URL: in.PR.HTMLURL,
+		Kind: in.Target.Kind, HeadSHA: in.PR.Head.SHA, MergeBase: in.Run.MergeBase, ReviewAt: in.Target.At.UTC(),
+		SetHash: in.Set.Hash, CLIVersion: in.CLIVersion, StartedAt: started.UTC().Truncate(time.Second),
+	}
+	for _, s := range in.Set.Skills {
+		r.Skills = append(r.Skills, s.Name)
+	}
+	return r
 }
 
 // kindError tags an error with its event.Error* kind.

@@ -164,8 +164,11 @@ func budgetLine(plan *scheduler.Plan, s scheduler.Settings) string {
 	case s.Budget.Count == 0:
 		return "vidan reviews: off (review_count 0)"
 	}
-	return fmt.Sprintf("vidan reviews this interval: %d/%d, next interval at %s (reviewer %s)",
-		plan.RunsInInterval, s.Budget.Count, plan.IntervalEnd.Local().Format("Jan 2 15:04"), s.Reviewer)
+	line := fmt.Sprintf("vidan reviews in the last %s: %d/%d (reviewer %s)", age(s.Budget.Interval), plan.RunsInWindow, s.Budget.Count, s.Reviewer)
+	if !plan.NextSlot.IsZero() {
+		line += ", next at " + plan.NextSlot.Local().Format("Jan 2 15:04")
+	}
+	return line
 }
 
 // stateText says where a waiting pull request stands for vidan's reviews.
@@ -175,6 +178,8 @@ func stateText(it scheduler.Item, now time.Time) string {
 		return "reviewed this head " + age(now.Sub(it.ReviewedAt)) + " ago"
 	case scheduler.QuietPeriod:
 		return "quiet until " + it.QuietUntil.Local().Format("15:04")
+	case scheduler.Failed:
+		return fmt.Sprintf("failed (%d runs), waits for a push", it.Attempts)
 	}
 	return string(it.State)
 }

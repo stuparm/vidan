@@ -54,10 +54,21 @@ type Review struct {
 	// absolute.
 	SkillsDir string `yaml:"skills_dir"`
 
+	// Reviewer is what the daemon reviews with: ReviewerNoop (the default)
+	// reviews nothing and spends nothing; ReviewerClaude runs review.claude
+	// with each repository's skills.
+	Reviewer string `yaml:"reviewer"`
+
 	// Claude configures the Claude Code CLI the reviewer runs. Required only
 	// by the commands that run a review.
 	Claude *Claude `yaml:"claude"`
 }
+
+// The reviewers the daemon can run.
+const (
+	ReviewerNoop   = "noop"
+	ReviewerClaude = "claude"
+)
 
 // Claude configures the Claude Code CLI the reviewer runs, and the account it
 // runs on. Paths: "~/" is expanded, a relative path is relative to the
@@ -350,6 +361,7 @@ func (c Config) validate() error {
 	}
 	errs = append(errs, validateSkipAuthors(c.Review.SkipAuthors)...)
 	errs = append(errs, c.validateBudget()...)
+	errs = append(errs, c.validateReviewer()...)
 	if c.Review.Claude != nil {
 		errs = append(errs, c.Review.Claude.validate()...)
 	}
@@ -464,6 +476,33 @@ func (c Config) validateBudget() []error {
 	// configuration loads anywhere.
 	if r.SkillsDir == "" && c.GitHub.Reviewed() {
 		errs = append(errs, errors.New("review.skills_dir is required when a repository has a review section: the directory of the skills the repositories list (see docs/skills.md)"))
+	}
+	return errs
+}
+
+// validateReviewer checks review.reviewer. The claude reviewer spends money
+// on every run, so it needs a bounded budget, the CLI's section, and a local
+// clone of every reviewed repository.
+func (c Config) validateReviewer() []error {
+	r := c.Review
+	switch r.Reviewer {
+	case "", ReviewerNoop:
+		return nil
+	case ReviewerClaude:
+	default:
+		return []error{fmt.Errorf("review.reviewer %q: use %s or %s", r.Reviewer, ReviewerNoop, ReviewerClaude)}
+	}
+	var errs []error
+	if r.Claude == nil {
+		errs = append(errs, errors.New("review.claude is required with review.reviewer claude"))
+	}
+	if r.ReviewCount != nil && *r.ReviewCount == Unlimited {
+		errs = append(errs, errors.New("review.review_count -1 (no limit) is refused with review.reviewer claude: every review spends money"))
+	}
+	for _, name := range c.GitHub.RepoNames() {
+		if repo := c.GitHub.Repos[name]; repo.Review != nil && repo.LocalDir == "" {
+			errs = append(errs, fmt.Errorf("github.repos[%s].local_dir is required with review.reviewer claude: the local clone a review checks the pull request out from", name))
+		}
 	}
 	return errs
 }

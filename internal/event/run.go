@@ -108,6 +108,7 @@ const (
 	ErrorStopped  = "stopped"   // vidan was stopped, or the run was stopped from the terminal
 	ErrorReviewer = "reviewer"  // the daemon's reviewer failed
 	ErrorVidan    = "vidan"     // vidan failed around the session
+	ErrorPrepare  = "prepare"   // the head could not be prepared, e.g. its diff is over the limit
 )
 
 // Tokens counts a session's tokens.

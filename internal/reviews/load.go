@@ -16,14 +16,16 @@ import (
 // ErrNotFound is returned when no run matches.
 var ErrNotFound = errors.New("no such review")
 
-// Latest returns the ID of the newest run of a pull request whose reviewer
-// reviews (not the daemon's noop). The repository matches without regard to
-// case. Call Sync first.
+// Latest returns the ID of the newest succeeded run of a pull request whose
+// reviewer reviews (not the daemon's noop), or of its newest run when none
+// succeeded: a failed run does not hide the last good review. The repository
+// matches without regard to case. Call Sync first.
 func Latest(ctx context.Context, j *journal.Journal, repo string, pr int) (string, error) {
 	var id string
 	err := j.View(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx, `SELECT run_id FROM reviews
-			WHERE repo = ? AND pr = ? AND reviewer <> 'noop' ORDER BY seq DESC LIMIT 1`, repo, pr).Scan(&id)
+			WHERE repo = ? AND pr = ? AND reviewer <> 'noop'
+			ORDER BY status = 'succeeded' DESC, seq DESC LIMIT 1`, repo, pr).Scan(&id)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("%w of %s#%d (the daemon's noop runs are left out)", ErrNotFound, repo, pr)

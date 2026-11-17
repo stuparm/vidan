@@ -15,14 +15,12 @@ import (
 	"unicode"
 
 	"github.com/stuparm/vidan/internal/checkout"
-	"github.com/stuparm/vidan/internal/claude"
 	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/github"
 	"github.com/stuparm/vidan/internal/journal"
 	"github.com/stuparm/vidan/internal/oneshot"
 	"github.com/stuparm/vidan/internal/reviewer"
 	"github.com/stuparm/vidan/internal/reviews"
-	"github.com/stuparm/vidan/internal/skillset"
 )
 
 // runReview reviews one pull request named by its URL, outside the queue: it
@@ -36,7 +34,7 @@ import (
 // its worktree removed and what it got done printed. A second Ctrl-C kills
 // vidan at once.
 func runReview(ctx context.Context, args []string, out io.Writer) error {
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	go func() {
 		<-ctx.Done()
@@ -107,52 +105,33 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	// The checks that do not depend on one another all run, so that one run
 	// shows every problem.
 	var problems []string
-	fail := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
 
-	setLine := ""
-	var set skillset.Set
 	names, err := pickSkills(r.Review.Skills, *skillsFlag)
 	if err != nil {
 		return fmt.Errorf("--skills: %w", err)
 	}
-	if lib, err := skillset.Load(cfg.Review.SkillsDir); err != nil {
-		fail("skills: %v", err)
-	} else if set, err = lib.Set(names); err != nil {
-		fail("skills: %v", err)
-	} else if err := oneshot.CheckSkills(set); err != nil {
-		fail("skills: %v", err)
-	} else {
+	repoCheck := oneshot.CheckRepo(ctx, cfg, name, r, names)
+	cliCheck := oneshot.CheckCLI(ctx, *cl)
+	problems = append(append(problems, repoCheck.Problems...), cliCheck.Problems...)
+	set, cliVersion := repoCheck.Set, cliCheck.Version
+
+	setLine := ""
+	if repoCheck.SetOK {
 		var names []string
 		for _, s := range set.Skills {
 			names = append(names, s.Name)
 		}
 		setLine = fmt.Sprintf("%s (set %s, %s)", strings.Join(names, ", "), set.Hash[:8], size(len(set.Text)))
 	}
-
 	localLine := r.LocalDir
-	if origin, err := checkout.Origin(ctx, r.LocalDir); err != nil {
-		fail("local_dir: %v", err)
-	} else if !strings.EqualFold(origin, name) {
-		fail("local_dir: %s has origin %s, not %s", r.LocalDir, origin, name)
-	} else {
-		localLine += " (origin " + origin + ")"
+	if repoCheck.OriginOK {
+		localLine += " (origin " + repoCheck.Origin + ")"
 	}
-
 	claudeLine := cl.Bin
-	env := claude.Env(cl.ConfigDir, nil)
-	cliVersion, err := claude.Version(ctx, cl.Bin, env)
-	if err != nil {
-		fail("claude: %v", err)
-	} else if config.CompareVersions(cliVersion, cl.MinVersion) < 0 || config.CompareVersions(cliVersion, cl.MaxVersion) > 0 {
-		fail("claude: version %s is outside review.claude %s..%s", cliVersion, cl.MinVersion, cl.MaxVersion)
-	} else {
+	if cliCheck.VersionOK {
 		claudeLine += " " + cliVersion
 	}
-	if acct, err := claude.AuthStatus(ctx, cl.Bin, env); err != nil {
-		fail("claude: login in %s: %v", cl.ConfigDir, err)
-	} else if acct.OrgName != cl.ExpectOrg {
-		fail("claude: the login in %s belongs to %q, not review.claude.expect_org %q", cl.ConfigDir, acct.OrgName, cl.ExpectOrg)
-	} else {
+	if acct := cliCheck.Account; cliCheck.AccountOK {
 		claudeLine += fmt.Sprintf(", %s (%s), %s, budget $%.2f, timeout %s", clean(acct.Email), clean(acct.OrgName), cl.Model, cl.MaxBudgetUSD, cl.Timeout)
 	}
 

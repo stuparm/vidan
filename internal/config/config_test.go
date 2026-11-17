@@ -493,3 +493,45 @@ func TestCompareVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadReviewer(t *testing.T) {
+	const claudeSection = `
+  claude:
+    bin: /b
+    min_version: 2.1.1
+    max_version: 2.1.9
+    config_dir: /c
+    expect_org: Acme
+    model: opus
+    max_budget_usd: 1
+    timeout: 10m
+`
+	cfg := func(reviewer, count, localDir, claude string) string {
+		text := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review:\n        until_reviewed_by: [\"@me\"]\n        skills: [general]\n"
+		if localDir != "" {
+			text += "      local_dir: " + localDir + "\n"
+		}
+		text += "review:\n  skills_dir: skills\n  review_count: " + count + "\n  review_interval: 1h\n"
+		if reviewer != "" {
+			text += "  reviewer: " + reviewer + "\n"
+		}
+		return text + claude
+	}
+	c, err := Load(writeConfig(t, cfg("claude", "4", "/src/api", claudeSection)))
+	if err != nil || c.Review.Reviewer != ReviewerClaude {
+		t.Fatalf("Load = %+v, %v", c.Review, err)
+	}
+	if c, err := Load(writeConfig(t, cfg("", "4", "", ""))); err != nil || c.Review.Reviewer != "" {
+		t.Errorf("without a reviewer: %v", err)
+	}
+	for name, tt := range map[string]struct{ text, wantErr string }{
+		"unknown":      {cfg("gpt", "4", "/src/api", claudeSection), `review.reviewer "gpt"`},
+		"no claude":    {cfg("claude", "4", "/src/api", ""), "review.claude is required with review.reviewer claude"},
+		"no limit":     {cfg("claude", "-1", "/src/api", claudeSection), "review.review_count -1 (no limit) is refused"},
+		"no local_dir": {cfg("claude", "4", "", claudeSection), "github.repos[acme/api].local_dir is required with review.reviewer claude"},
+	} {
+		if _, err := Load(writeConfig(t, tt.text)); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+			t.Errorf("%s: Load() = %v, want it to contain %q", name, err, tt.wantErr)
+		}
+	}
+}

@@ -44,8 +44,8 @@ func TestPrintQueue(t *testing.T) {
 		Closed: []queue.Entry{{Repo: "acme/api", PR: 1, Author: "dave", Reason: queue.Closed}},
 	}
 	plan := &scheduler.Plan{
-		Items:          []scheduler.Item{{Entry: q.Waiting[0], Position: 1, State: scheduler.QuietPeriod, QuietUntil: time.Date(2026, 11, 13, 12, 30, 0, 0, time.Local)}},
-		RunsInInterval: 2, IntervalEnd: time.Date(2026, 11, 13, 15, 21, 0, 0, time.Local),
+		Items:        []scheduler.Item{{Entry: q.Waiting[0], Position: 1, State: scheduler.QuietPeriod, QuietUntil: time.Date(2026, 11, 13, 12, 30, 0, 0, time.Local)}},
+		RunsInWindow: 2, NextSlot: time.Date(2026, 11, 13, 15, 21, 0, 0, time.Local),
 	}
 	settings := scheduler.Settings{Reviewer: "noop", Budget: scheduler.Budget{Count: 5, Interval: 24 * time.Hour}}
 	var out bytes.Buffer
@@ -56,7 +56,7 @@ func TestPrintQueue(t *testing.T) {
 	got := strings.Join(strings.Fields(out.String()), " ")
 	for _, want := range []string{
 		"Waiting for review: 1 (as alice, idle limit 14d)",
-		"vidan reviews this interval: 2/5, next interval at Nov 13 15:21 (reviewer noop)",
+		"vidan reviews in the last 24h: 2/5 (reviewer noop), next at Nov 13 15:21",
 		"1 acme/api#7 3d quiet until 12:30 alice Add cache",
 		"acme/api#8 changes requested by carol for acme/core, 5h ago bob",
 		"acme/api#9 idle 20d bob",

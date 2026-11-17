@@ -1,31 +1,43 @@
 # Reviews
 
 `vidan run` reviews the pull requests that wait in the [review queue](queue.md),
-one at a time, within a review budget. For now the reviewer is `noop`: it
-reviews nothing and spends no tokens, so the journal shows what vidan would
-review, and when.
+one at a time, within a review budget. The reviewer is `review.reviewer`:
+
+- `noop` (the default) reviews nothing and spends no tokens, so the journal
+  shows what vidan would review, and when.
+- `claude` reviews each head as [`vidan review`](#one-pull-request-vidan-review)
+  does: the pull request checked out as a worktree of `local_dir`, the
+  reviewer run read-only with the repository's skills, and the findings and
+  sections recorded with the run. `vidan reviews show <url>` prints the result.
 
 ## Configuration
 
 ```yaml
 review:
-  review_count: 5        # required once a repository has a review section
-  review_interval: 24h
+  reviewer: claude       # or noop, the default
+  review_count: 4        # required once a repository has a review section
+  review_interval: 1h
   quiet: 30m
+  claude: { ... }        # required with reviewer claude; see below
 ```
 
 Each repository's `review` section also lists the skills its pull requests
 are reviewed with ([skills.md](skills.md)); `vidan run` checks them at start.
 
-- `review_count` is how many reviews vidan starts per `review_interval`:
+- `review_count` is how many reviews vidan starts in any `review_interval`:
   `-1` without limit, `0` none. It has no default, so that reviews never start
-  by themselves.
+  by themselves. The runs are counted from the journal over the last
+  `review_interval`, so a restart does not refill the budget. `-1` is refused
+  with `reviewer: claude`, since every review spends money.
 - `review_interval` is at least `1h`, and required when `review_count` is
-  above 0. Intervals are counted from when `vidan run` starts, and a restart
-  starts a new one with a fresh budget. For reviews spread evenly, use a count
-  of 1 and a shorter interval: `4h48m` gives five a day.
+  above 0.
 - `quiet` is how long a pull request must go without a push before vidan
   reviews its head. Default `30m`.
+- With `reviewer: claude`, every reviewed repository needs `local_dir`, and
+  `vidan run` checks what `vidan review` checks (skills, the clone's origin,
+  the CLI's version and login) for all of them before it starts; any problem
+  refuses the start. At start it logs the worst case: `review_count` times
+  `review.claude.max_budget_usd` per `review_interval`.
 
 ## When vidan reviews
 
@@ -34,15 +46,65 @@ queue order (the one idle the longest) that:
 
 - has a head: its latest push is recorded;
 - has a head vidan has not reviewed yet: a new push makes it ready again;
+- has a head that has not failed too often (below);
 - has been quiet for `quiet` since its last push.
 
-It starts a run when no other run is open and the budget of the current
-interval allows. A failed run counts against the budget but does not mark the
-head as reviewed.
+It starts a run when no other run is open and the budget allows. A failed run
+counts against the budget but does not mark the head as reviewed.
+
+With `reviewer: claude`, a run is prepared before it is recorded: vidan reads
+the pull request from GitHub, checks that it is still open, not a draft, and
+at the same head, checks the CLI again, and checks the head out. If any of
+that fails for now (the head moved, GitHub or git failed, the login expired),
+nothing is recorded, no budget is spent, and vidan tries the next pull request
+in the queue (but none after a CLI or login problem). A head whose diff is
+over the limit is recorded as a failed run (`error_kind` `prepare`).
+
+A review runs inside the tick, so discovery and tracking wait for it (up to
+`review.claude.timeout`); afterwards both passes are due at once.
+
+### What stops vidan from spending again
+
+- **Per head.** A head stops being reviewed (`failed` in `vidan queue`) until
+  a new push when:
+  - a run failed with `error_kind` `budget`, `timeout` or `prepare`: the same
+    input would fail, and spend, the same again;
+  - two runs failed after their session ran (it took a turn or cost
+    something);
+  - four runs were started, whatever their status.
+- **In a row.** Three failed reviews in a row halt the scheduler until vidan
+  restarts, with an ERROR in the log: the environment is broken (the CLI was
+  upgraded past `max_version`, the login expired, a usage limit), not the pull
+  requests. Discovery and tracking go on.
+- **One daemon.** `vidan run` holds a lock on `<state dir>/run.lock` and a
+  second one refuses to start: it would abandon the first one's run and
+  review the head again. If a run's `run.finished` turns out to be written by
+  another process anyway, the scheduler halts.
+
+A manual `vidan review` may run at the same time as the daemon, also on the
+same clone: each run holds a lock on its own directory, and a run's
+worktree is removed by another run only when the run that made it is dead.
+
+### Running it
+
+Start the daemon in a terminal, with the log in the state directory:
+
+```
+caffeinate -is vidan run 2>> ~/.local/state/vidan/vidan.log
+```
+
+`caffeinate -i` keeps the Mac from sleeping while idle, `-s` from sleeping
+on AC power; closing the lid on battery still sleeps it, and vidan goes on
+when it wakes. The first Ctrl-C (or closing the terminal) stops a review in
+progress (it is recorded as `abandoned`, its worktree removed) and then
+vidan; a second Ctrl-C kills it at once. A CLI or login problem found before a
+review logs `reviews blocked` at ERROR on every tick until it is fixed. The log has a `review started` and a `review run` line per review,
+with the status, findings, turns, cost and run ID.
 
 `vidan queue` shows the budget and, for each waiting pull request, one of:
 `next`, `ready` (another goes first), `reviewing`, `reviewed this head`,
-`quiet until …`, `no head yet`, `over budget`, `off`.
+`failed (n runs), waits for a push`, `quiet until …`, `no head yet`,
+`over budget`, `off`.
 
 ## What is recorded
 
@@ -52,9 +114,19 @@ head as reviewed.
 | `run.finished` (v2) | `head_sha`, `status` (`succeeded`, `failed`, `abandoned`, `cancelled`), `error_kind`, `error` (for people); for a reviewer that ran, what its session cost and returned (see below) |
 
 The daemon's run events come from source `engine` with agent `vidan`; the
-actor is the account vidan watches GitHub as. The subject carries the run ID, `run.started` points
-to the `pr.head_changed` that set the head (`causation_id`), and `run.finished`
-to its `run.started`.
+actor is the account vidan watches GitHub as. The subject carries the run ID,
+`run.started` points to the `pr.head_changed` that set the head
+(`causation_id`), and `run.finished` to its `run.started`.
+
+With `reviewer: claude`, `run.started` also carries `review` and the CLI's
+version in `versions`, and the run ends with one batch: a `finding.reported`
+per accepted finding and a `section.reported` per section (source `reviewer`,
+caused by the `run.started`), then `run.finished` with what the session cost
+and returned, as for [`vidan review`](#what-a-review-records). If that batch
+cannot be written, `run.finished` is written alone (`failed`, `vidan`), so
+that a paid run is never left open. Daemon runs are named like one-shot runs,
+`<time>-<owner>-<repo>-<number>-<head>`, and their directories are in
+`<state dir>/runs/` too.
 
 Only the configured reviewer's runs count: switching from `noop` to a real
 reviewer starts with every head unreviewed. A run left open by a crash or a

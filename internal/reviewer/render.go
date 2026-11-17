@@ -226,7 +226,7 @@ func Markdown(w io.Writer, r Report) error {
 // statusLine says how a run that did not succeed ended.
 func statusLine(r Report) string {
 	if r.Status == "" {
-		return "status open: the run has not finished"
+		return "status running: the run has not finished"
 	}
 	line := "status " + r.Status
 	if r.ErrorKind != "" {

@@ -53,19 +53,13 @@ func Events(rec Record) ([]event.Event, error) {
 		return nil
 	}
 
-	started := event.RunStarted{
-		HeadSHA: r.HeadSHA, Reviewer: r.Reviewer, Versions: rec.Versions,
-		Review: &event.RunReview{
-			Title: r.Title, URL: r.URL, Kind: r.Kind, MergeBase: r.MergeBase, ReviewAt: r.ReviewAt.UTC(),
-			Skills: r.Skills, SetHash: r.SetHash, Model: rec.Model,
-		},
-	}
+	started := event.RunStarted{HeadSHA: r.HeadSHA, Reviewer: r.Reviewer, Versions: rec.Versions, Review: ReviewInfo(r, rec.Model)}
 	if err := add(event.TypeRunStarted, run, event.SourceCLI, r.StartedAt, started); err != nil {
 		return nil, err
 	}
 	for i, f := range r.Findings {
 		s := run
-		s.FindingID = FindingID(r.RunID, i+1)
+		s.FindingID = event.FindingID(r.RunID, i+1)
 		if err := add(event.TypeFindingReported, s, event.SourceReviewer, rec.FinishedAt,
 			event.FindingReported{HeadSHA: r.HeadSHA, Finding: f}); err != nil {
 			return nil, err
@@ -76,23 +70,35 @@ func Events(rec Record) ([]event.Event, error) {
 			return nil, err
 		}
 	}
-	finished := event.RunFinished{
-		HeadSHA: r.HeadSHA, Status: r.Status, ErrorKind: r.ErrorKind, Error: r.Error,
-		Model: r.Model, CLIVersion: r.CLIVersion, Turns: r.Turns, DurationMS: r.DurationMS, CostUSD: r.CostUSD,
-		Summary: r.Summary, NotChecked: r.NotChecked, Rejected: r.Rejected, Files: rec.Files,
-	}
-	if r.Tokens != (event.Tokens{}) {
-		tokens := r.Tokens
-		finished.Tokens = &tokens
-	}
-	if err := add(event.TypeRunFinished, run, event.SourceCLI, rec.FinishedAt, finished); err != nil {
+	if err := add(event.TypeRunFinished, run, event.SourceCLI, rec.FinishedAt, Finished(r, rec.Files)); err != nil {
 		return nil, err
 	}
 	return evs, nil
 }
 
-// FindingID names the nth finding of a run, from 1.
-func FindingID(runID string, n int) string { return fmt.Sprintf("%s/f%d", runID, n) }
+// ReviewInfo is what run.started records of what a run reviews, and with
+// what. model is the configured model.
+func ReviewInfo(r reviewer.Report, model string) *event.RunReview {
+	return &event.RunReview{
+		Title: r.Title, URL: r.URL, Kind: r.Kind, MergeBase: r.MergeBase, ReviewAt: r.ReviewAt.UTC(),
+		Skills: r.Skills, SetHash: r.SetHash, Model: model,
+	}
+}
+
+// Finished is the run.finished of a run that ended with the report. files
+// are the run's files and their SHA-256.
+func Finished(r reviewer.Report, files map[string]string) event.RunFinished {
+	f := event.RunFinished{
+		HeadSHA: r.HeadSHA, Status: r.Status, ErrorKind: r.ErrorKind, Error: r.Error,
+		Model: r.Model, CLIVersion: r.CLIVersion, Turns: r.Turns, DurationMS: r.DurationMS, CostUSD: r.CostUSD,
+		Summary: r.Summary, NotChecked: r.NotChecked, Rejected: r.Rejected, Files: files,
+	}
+	if r.Tokens != (event.Tokens{}) {
+		tokens := r.Tokens
+		f.Tokens = &tokens
+	}
+	return f
+}
 
 func newEvent(t event.Type, s event.Subject, source event.Source, at time.Time, payload any, parts ...string) (event.Event, error) {
 	data, err := json.Marshal(payload)
