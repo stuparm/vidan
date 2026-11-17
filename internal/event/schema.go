@@ -12,10 +12,14 @@ func SchemaVersion(t Type) int {
 		TypeBaseChanged, TypeBaseForcePushed,
 		TypeReviewDismissed,
 		TypeHeadChanged, TypeMergeabilityChanged, TypeCIChanged,
-		TypeRunStarted, TypeRunFinished:
+		TypeFindingReported, TypeSectionReported:
 		return 1
 	case TypeReviewSubmitted:
 		return 2 // 2: on_behalf_of
+	case TypeRunStarted:
+		return 2 // 2: the engine's decision under decision; review
+	case TypeRunFinished:
+		return 2 // 2: what the reviewer's session cost and returned
 	}
 	return 0
 }

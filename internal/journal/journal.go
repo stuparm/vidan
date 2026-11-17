@@ -61,7 +61,8 @@ type Journal struct {
 type writeRequest struct {
 	ctx    context.Context
 	batch  Batch
-	result chan writeResult // buffered, so the writer never blocks on an abandoned request
+	update func(context.Context, *sql.Tx) error // instead of batch, for Update
+	result chan writeResult                     // buffered, so the writer never blocks on an abandoned request
 }
 
 type writeResult struct {
@@ -179,20 +180,50 @@ func (j *Journal) Write(ctx context.Context, b Batch) ([]event.Event, error) {
 		}
 	}
 
-	req := writeRequest{ctx: ctx, batch: b, result: make(chan writeResult, 1)}
+	res := j.send(ctx, writeRequest{ctx: ctx, batch: b, result: make(chan writeResult, 1)})
+	return res.inserted, res.err
+}
+
+// Update runs fn in one IMMEDIATE transaction on the writer, for state derived
+// from the log and kept next to it, such as the review tables. fn must not
+// insert events or set cursors, and must not call Write, Append or Update: the
+// writer is busy running fn, so they would wait for it forever.
+//
+// As with Write, once fn has started it runs to its end even if ctx ends, and
+// Update then returns ctx.Err().
+func (j *Journal) Update(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx) error) error {
+	return j.send(ctx, writeRequest{ctx: ctx, update: fn, result: make(chan writeResult, 1)}).err
+}
+
+// send hands req to the writer and waits for its result.
+func (j *Journal) send(ctx context.Context, req writeRequest) writeResult {
 	select {
 	case j.requests <- req:
 	case <-j.quit:
-		return nil, ErrClosed
+		return writeResult{err: ErrClosed}
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return writeResult{err: ctx.Err()}
 	}
 	select {
 	case res := <-req.result:
-		return res.inserted, res.err
+		return res
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return writeResult{err: ctx.Err()}
 	}
+}
+
+// View runs fn in one read-only transaction, so that all it reads is one
+// snapshot of the database.
+func (j *Journal) View(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx) error) error {
+	tx, err := j.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("journal: begin read: %w", err)
+	}
+	defer tx.Rollback()
+	if err := fn(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (j *Journal) writeLoop() {
@@ -220,6 +251,16 @@ func (j *Journal) write(req writeRequest) writeResult {
 		return writeResult{err: fmt.Errorf("journal: begin: %w", err)}
 	}
 	defer tx.Rollback() // a no-op after Commit
+
+	if req.update != nil {
+		if err := req.update(ctx, tx); err != nil {
+			return writeResult{err: err}
+		}
+		if err := tx.Commit(); err != nil {
+			return writeResult{err: fmt.Errorf("journal: commit: %w", err)}
+		}
+		return writeResult{}
+	}
 
 	inserted := make([]event.Event, 0, len(req.batch.Events))
 	for _, e := range req.batch.Events {
@@ -346,10 +387,26 @@ type Query struct {
 	Repo     string // "owner/name"; empty means any repository
 	PR       int    // only with Repo; 0 means any pull request
 	Limit    int    // 0 means no limit
+	// Types, when not empty, are the only types read; ExcludeTypes are
+	// never read.
+	Types, ExcludeTypes []event.Type
 }
 
 // Read returns the events matching q, in seq order.
 func (j *Journal) Read(ctx context.Context, q Query) ([]event.Event, error) {
+	return read(ctx, j.reader, q)
+}
+
+// ReadTx is Read inside a transaction of View or Update.
+func ReadTx(ctx context.Context, tx *sql.Tx, q Query) ([]event.Event, error) {
+	return read(ctx, tx, q)
+}
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func read(ctx context.Context, db querier, q Query) ([]event.Event, error) {
 	query := `SELECT seq, id, dedup_key, type, schema_version, observed_at, occurred_at, subject,
 		source, actor, agent, performed_by_action_id, causation_id, correlation_id, data
 		FROM events WHERE seq > ?`
@@ -362,13 +419,27 @@ func (j *Journal) Read(ctx context.Context, q Query) ([]event.Event, error) {
 			args = append(args, q.PR)
 		}
 	}
+	typeList := func(types []event.Type) string {
+		marks := make([]string, len(types))
+		for i, t := range types {
+			marks[i] = "?"
+			args = append(args, string(t))
+		}
+		return "(" + strings.Join(marks, ", ") + ")"
+	}
+	if len(q.Types) > 0 {
+		query += ` AND type IN ` + typeList(q.Types)
+	}
+	if len(q.ExcludeTypes) > 0 {
+		query += ` AND type NOT IN ` + typeList(q.ExcludeTypes)
+	}
 	query += ` ORDER BY seq`
 	if q.Limit > 0 {
 		query += ` LIMIT ?`
 		args = append(args, q.Limit)
 	}
 
-	rows, err := j.reader.QueryContext(ctx, query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("journal: read: %w", err)
 	}

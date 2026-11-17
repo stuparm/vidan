@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/skillset"
 )
 
@@ -118,7 +119,7 @@ func TestRender(t *testing.T) {
 	r := Report{
 		Repo: "acme/api", Number: 7, Title: "fix\u202e stuff", Kind: "open", HeadSHA: strings.Repeat("a", 40),
 		ReviewAt: time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC), Skills: []string{"general"}, SetHash: "abcdef1234567",
-		Model: "m", Turns: 3, Duration: "1m0s", CostUSD: 0.5, Summary: "Looks fine.\x1b[2J",
+		Model: "m", Turns: 3, DurationMS: 60_400, CostUSD: 0.5, Summary: "Looks fine.\x1b[2J", Status: event.RunSucceeded,
 		Findings: []Finding{{Rule: "general/G1", Severity: "P1", Path: "a.go", LineStart: 3, LineEnd: 5, Title: "Bug", Body: "It breaks.",
 			Evidence: []Evidence{{Source: "a.go:4", Detail: "nil deref"}}}},
 		Sections: []Section{{Skill: "general", Title: "Blast radius", Markdown: "| a | b |"}},
@@ -127,7 +128,7 @@ func TestRender(t *testing.T) {
 	if err := Text(&text, r); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"acme/api#7  fix stuff", "[P1] general/G1  a.go:3-5", "    It breaks.", "    - a.go:4: nil deref", "Blast radius  (general)"} {
+	for _, want := range []string{"acme/api#7  fix stuff", "m, 3 turns, 1m0s, $0.50", "[P1] general/G1  a.go:3-5", "    It breaks.", "    - a.go:4: nil deref", "Blast radius  (general)"} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("text lacks %q:\n%s", want, text.String())
 		}
@@ -140,6 +141,23 @@ func TestRender(t *testing.T) {
 	}
 	if !strings.Contains(md.String(), "[`a.go:3-5`](https://github.com/acme/api/blob/"+strings.Repeat("a", 40)+"/a.go#L3-L5)") || !strings.Contains(md.String(), "### Blast radius") {
 		t.Errorf("markdown:\n%s", md.String())
+	}
+	if strings.Contains(text.String(), "status") || strings.Contains(md.String(), "status") {
+		t.Errorf("a run that succeeded shows its status:\n%s\n%s", text.String(), md.String())
+	}
+
+	r.Status, r.ErrorKind, r.Error = event.RunAbandoned, event.ErrorStopped, "stopped\u202e from the terminal"
+	text.Reset()
+	md.Reset()
+	if err := Text(&text, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := Markdown(&md, r); err != nil {
+		t.Fatal(err)
+	}
+	const status = "status abandoned (stopped): stopped from the terminal"
+	if !strings.Contains(text.String(), status) || !strings.HasPrefix(md.String(), "**"+status+"**") {
+		t.Errorf("the status of a stopped run is missing:\n%s\n%s", text.String(), md.String())
 	}
 }
 

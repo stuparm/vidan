@@ -3,6 +3,7 @@ package claude
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestRunStopsOnBadInit(t *testing.T) {
 		Bin: bin, Dir: t.TempDir(), Env: Env("/c", nil),
 		CheckInit: func(i Init) error { return errBad },
 	})
-	if err == nil || !strings.Contains(err.Error(), "stopped before it ran") {
+	if !errors.Is(err, ErrInit) || !strings.Contains(err.Error(), "stopped before it ran") {
 		t.Errorf("Run = %v", err)
 	}
 	if time.Since(start) > 10*time.Second {
@@ -55,15 +56,51 @@ func TestRunStopsOnBadInit(t *testing.T) {
 func TestRunTimeout(t *testing.T) {
 	bin := fakeCLI(t, "exec sleep 30\n")
 	_, _, err := Run(context.Background(), Invocation{Bin: bin, Dir: t.TempDir(), Env: Env("/c", nil), Timeout: 300 * time.Millisecond})
-	if err == nil || !strings.Contains(err.Error(), "did not finish within") {
+	if !errors.Is(err, ErrTimeout) || errors.Is(err, ErrStopped) || !strings.Contains(err.Error(), "did not finish within") {
 		t.Errorf("Run = %v", err)
+	}
+}
+
+func TestRunStopped(t *testing.T) {
+	// The fake answers SIGINT the way the CLI does: with an error result
+	// that still carries what the session cost. Its sleep must not hold
+	// stdout, or the read would wait for it.
+	bin := fakeCLI(t, `trap 'echo "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"num_turns\":4,\"total_cost_usd\":0.1}"; kill $p; exit 0' INT
+sleep 30 >/dev/null & p=$!
+wait
+`)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	start := time.Now()
+	_, res, err := Run(ctx, Invocation{Bin: bin, Dir: t.TempDir(), Env: Env("/c", nil), Timeout: time.Minute})
+	if !errors.Is(err, ErrStopped) || errors.Is(err, ErrTimeout) {
+		t.Errorf("Run = %v, want stopped", err)
+	}
+	if res.NumTurns != 4 || res.TotalCostUSD != 0.1 {
+		t.Errorf("result = %+v, want the one printed after SIGINT", res)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("the run was not stopped promptly: %s", time.Since(start))
+	}
+}
+
+func TestRunSuccessAfterStop(t *testing.T) {
+	// A successful result that arrives after the stop counts.
+	bin := fakeCLI(t, `trap 'echo "{\"type\":\"result\",\"subtype\":\"success\",\"structured_output\":{}}"; kill $p; exit 0' INT
+sleep 30 >/dev/null & p=$!
+wait
+`)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	if _, _, err := Run(ctx, Invocation{Bin: bin, Dir: t.TempDir(), Env: Env("/c", nil)}); err != nil {
+		t.Errorf("Run = %v, want the success", err)
 	}
 }
 
 func TestRunErrorResult(t *testing.T) {
 	bin := fakeCLI(t, `echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"result":"over budget"}'`+"\n")
 	_, res, err := Run(context.Background(), Invocation{Bin: bin, Dir: t.TempDir(), Env: Env("/c", nil)})
-	if err == nil || !strings.Contains(err.Error(), "error_max_budget_usd") || res.Subtype != "error_max_budget_usd" {
+	if !errors.Is(err, ErrBudget) || !strings.Contains(err.Error(), "error_max_budget_usd") || res.Subtype != "error_max_budget_usd" {
 		t.Errorf("Run = %+v, %v", res, err)
 	}
 }

@@ -245,9 +245,11 @@ func TestReadQuery(t *testing.T) {
 		e.Subject = event.Subject{Repo: repo, PR: pr}
 		return e
 	}
+	other := mk("4", "acme/api", 7)
+	other.Type = "test.other"
 	if _, err := j.Append(ctx,
 		mk("1", "acme/api", 7), mk("2", "acme/api", 8), mk("3", "acme/web", 7),
-		mk("4", "acme/api", 7), mk("5", "", 0),
+		other, mk("5", "", 0),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -263,6 +265,9 @@ func TestReadQuery(t *testing.T) {
 		{"pr", Query{Repo: "acme/api", PR: 7}, []string{"1", "4"}},
 		{"limit", Query{Limit: 2}, []string{"1", "2"}},
 		{"after and pr", Query{AfterSeq: 1, Repo: "acme/api", PR: 7}, []string{"4"}},
+		{"types", Query{Types: []event.Type{"test.other", "test.none"}}, []string{"4"}},
+		{"exclude types", Query{ExcludeTypes: []event.Type{"test.other"}}, []string{"1", "2", "3", "5"}},
+		{"types and pr", Query{Repo: "acme/api", PR: 7, Types: []event.Type{"test.happened"}}, []string{"1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -499,5 +504,72 @@ func TestFailedBatchSetsNoCursor(t *testing.T) {
 	}
 	if _, err := j.Write(ctx, Batch{Cursors: []Cursor{{Key: "", Value: "v"}}}); err == nil {
 		t.Error("Write accepted an empty cursor key")
+	}
+}
+
+func TestUpdateAndView(t *testing.T) {
+	j := openTest(t, "")
+	ctx := context.Background()
+	if _, err := j.Append(ctx, testEvent("a"), testEvent("b")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.writer.Exec(`CREATE TABLE derived (n INTEGER) STRICT`); err != nil {
+		t.Fatal(err)
+	}
+	// Update sees the events in its transaction and commits what it writes.
+	err := j.Update(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		evs, err := ReadTx(ctx, tx, Query{AfterSeq: 1})
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO derived (n) VALUES (?)`, len(evs))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An error rolls everything back.
+	failed := errors.New("failed")
+	err = j.Update(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO derived (n) VALUES (99)`); err != nil {
+			return err
+		}
+		return failed
+	})
+	if !errors.Is(err, failed) {
+		t.Errorf("Update = %v, want the fn's error", err)
+	}
+	var got []int
+	err = j.View(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT n FROM derived`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var n int
+			if err := rows.Scan(&n); err != nil {
+				return err
+			}
+			got = append(got, n)
+		}
+		return rows.Err()
+	})
+	if err != nil || fmt.Sprint(got) != "[1]" {
+		t.Errorf("derived = %v, %v; want [1]", got, err)
+	}
+	// View is read-only.
+	err = j.View(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO derived (n) VALUES (2)`)
+		return err
+	})
+	if err == nil {
+		t.Error("View wrote")
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Update(ctx, func(context.Context, *sql.Tx) error { return nil }); !errors.Is(err, ErrClosed) {
+		t.Errorf("Update after Close = %v, want ErrClosed", err)
 	}
 }

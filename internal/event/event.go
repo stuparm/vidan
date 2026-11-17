@@ -35,6 +35,8 @@ const (
 	SourceReviewer Source = "reviewer"
 	SourceFeedback Source = "feedback"
 	SourceTimer    Source = "timer"
+	// SourceCLI: a command a person ran, such as a one-shot review.
+	SourceCLI Source = "cli"
 )
 
 const (
@@ -50,7 +52,7 @@ func OutcomeSource(name string) Source { return Source(outcomePrefix + name) }
 
 func (s Source) valid() bool {
 	switch s {
-	case SourceGitHub, SourceEngine, SourceExecutor, SourceReviewer, SourceFeedback, SourceTimer:
+	case SourceGitHub, SourceEngine, SourceExecutor, SourceReviewer, SourceFeedback, SourceTimer, SourceCLI:
 		return true
 	}
 	for _, prefix := range []string{triggerPrefix, outcomePrefix} {

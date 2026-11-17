@@ -98,7 +98,7 @@ func Prepare(ctx context.Context, in Input) (Run, error) {
 		return Run{}, err
 	}
 	if err := writeContext(r, in, diff, commits); err != nil {
-		_ = r.Cleanup(ctx)
+		_ = r.Cleanup(context.WithoutCancel(ctx))
 		return Run{}, err
 	}
 	return r, nil

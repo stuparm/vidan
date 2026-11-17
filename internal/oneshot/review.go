@@ -15,8 +15,10 @@ import (
 
 	"github.com/stuparm/vidan/internal/claude"
 	"github.com/stuparm/vidan/internal/config"
+	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/github"
 	"github.com/stuparm/vidan/internal/reviewer"
+	"github.com/stuparm/vidan/internal/reviews"
 	"github.com/stuparm/vidan/internal/skillset"
 )
 
@@ -36,23 +38,103 @@ type ReviewInput struct {
 	Progress io.Writer
 }
 
+// CheckSkills refuses skills the reviewer cannot use yet: those that run
+// scripts, since it gets no tools for them.
+func CheckSkills(set skillset.Set) error {
+	var names []string
+	for _, s := range set.Skills {
+		if len(s.Files) > 0 {
+			names = append(names, s.Name)
+		}
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("%s run(s) scripts, and the reviewer gets no tools for them yet: leave them out with --skills", strings.Join(names, ", "))
+	}
+	return nil
+}
+
 // Review runs the reviewer on a prepared run, read-only, and returns the
 // report. Everything it was given and returned is saved under the run's
 // review/ directory: instructions.md, prompt.md, schema.json, events.jsonl,
 // result.json.
+//
+// The report is returned also when the review fails or ctx ends, with its
+// status and error kind set and what the session got done, and it is saved
+// as result.json then too, so that the run can be recorded.
 func Review(ctx context.Context, in ReviewInput) (reviewer.Report, error) {
+	r := reviewer.Report{
+		RunID: in.Run.ID, Reviewer: reviews.Reviewer, Repo: in.Repo, Number: in.PR.Number, Title: in.PR.Title, URL: in.PR.HTMLURL,
+		Kind: in.Target.Kind, HeadSHA: in.PR.Head.SHA, MergeBase: in.Run.MergeBase, ReviewAt: in.Target.At.UTC(),
+		SetHash: in.Set.Hash, CLIVersion: in.CLIVersion, StartedAt: time.Now().UTC().Truncate(time.Second),
+	}
 	for _, s := range in.Set.Skills {
-		if len(s.Files) > 0 {
-			return reviewer.Report{}, fmt.Errorf("skill %s runs scripts, and the reviewer gets no tools for them yet: leave it out with --skills", s.Name)
-		}
+		r.Skills = append(r.Skills, s.Name)
 	}
 	dir := filepath.Join(in.Run.Dir, "review")
+	err := review(ctx, in, dir, &r)
+	r.Status, r.ErrorKind = outcome(ctx, err)
+	if err != nil {
+		r.Error = err.Error()
+	}
+	r.Normalize()
+	if serr := save(dir, "result.json", r); serr != nil {
+		err = errors.Join(err, fmt.Errorf("saving the result: %w", serr))
+	}
+	return r, err
+}
+
+// kindError tags an error with its event.Error* kind.
+type kindError struct {
+	kind string
+	err  error
+}
+
+func (e kindError) Error() string { return e.err.Error() }
+func (e kindError) Unwrap() error { return e.err }
+
+func withKind(kind string, err error) error { return kindError{kind, err} }
+
+// outcome is the status and error kind of a run that ended with err. A run
+// whose ctx ended is abandoned and stopped, whatever failed on the way out;
+// otherwise it failed with the kind its error was tagged with, vidan's own
+// when untagged.
+func outcome(ctx context.Context, err error) (status, kind string) {
+	switch {
+	case err == nil:
+		return event.RunSucceeded, ""
+	case errors.Is(err, claude.ErrStopped) || ctx.Err() != nil:
+		return event.RunAbandoned, event.ErrorStopped
+	}
+	var ke kindError
+	if errors.As(err, &ke) {
+		return event.RunFailed, ke.kind
+	}
+	return event.RunFailed, event.ErrorVidan
+}
+
+// cliKind is the kind of an error of claude.Run.
+func cliKind(err error) string {
+	switch {
+	case errors.Is(err, claude.ErrStopped):
+		return event.ErrorStopped
+	case errors.Is(err, claude.ErrTimeout):
+		return event.ErrorTimeout
+	case errors.Is(err, claude.ErrInit):
+		return event.ErrorInit
+	case errors.Is(err, claude.ErrBudget):
+		return event.ErrorBudget
+	}
+	return event.ErrorCLI
+}
+
+// review fills r with what the session did and returned.
+func review(ctx context.Context, in ReviewInput, dir string, r *reviewer.Report) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return reviewer.Report{}, err
+		return err
 	}
 	schema, err := reviewer.Schema(in.Set)
 	if err != nil {
-		return reviewer.Report{}, err
+		return err
 	}
 	prompt := reviewer.Prompt(reviewer.PromptInput{
 		Repo: in.Repo, Number: in.PR.Number, Kind: in.Target.Kind, HeadSHA: in.PR.Head.SHA,
@@ -65,12 +147,16 @@ func Review(ctx context.Context, in ReviewInput) (reviewer.Report, error) {
 		"schema.json":     schema,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
-			return reviewer.Report{}, err
+			return err
 		}
+	}
+	diff, err := os.ReadFile(filepath.Join(in.Run.Context, "pr.diff"))
+	if err != nil {
+		return err
 	}
 	events, err := os.OpenFile(filepath.Join(dir, "events.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return reviewer.Report{}, err
+		return err
 	}
 	defer events.Close()
 
@@ -111,40 +197,26 @@ func Review(ctx context.Context, in ReviewInput) (reviewer.Report, error) {
 	}
 	started := time.Now()
 	init, res, runErr := claude.Run(ctx, inv)
-	elapsed := time.Since(started).Round(time.Second)
-
-	report := reviewer.Report{
-		RunID: in.Run.ID, Repo: in.Repo, Number: in.PR.Number, Title: in.PR.Title, URL: in.PR.HTMLURL,
-		Kind: in.Target.Kind, HeadSHA: in.PR.Head.SHA, MergeBase: in.Run.MergeBase, ReviewAt: in.Target.At.UTC(),
-		SetHash: in.Set.Hash, Model: init.Model, CLIVersion: init.Version,
-		Turns: res.NumTurns, Duration: elapsed.String(), CostUSD: res.TotalCostUSD,
+	r.DurationMS = time.Since(started).Milliseconds()
+	r.Model, r.Turns, r.CostUSD = init.Model, res.NumTurns, res.TotalCostUSD
+	if init.Version != "" {
+		r.CLIVersion = init.Version
 	}
-	for _, s := range in.Set.Skills {
-		report.Skills = append(report.Skills, s.Name)
-	}
+	u := res.Usage
+	r.Tokens = event.Tokens{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens}
 	if runErr != nil {
-		_ = save(dir, "result.json", report)
-		return report, runErr
+		return withKind(cliKind(runErr), runErr)
 	}
 	if len(res.StructuredOutput) == 0 || string(res.StructuredOutput) == "null" {
-		_ = save(dir, "result.json", report)
-		return report, claude.ErrNoStructuredOutput
+		return withKind(event.ErrorNoOutput, claude.ErrNoStructuredOutput)
 	}
 	var out reviewer.Output
 	if err := json.Unmarshal(res.StructuredOutput, &out); err != nil {
-		_ = save(dir, "result.json", report)
-		return report, fmt.Errorf("the structured output does not match the schema: %w", err)
+		return withKind(event.ErrorSchema, fmt.Errorf("the structured output does not match the schema: %w", err))
 	}
-	diff, err := os.ReadFile(filepath.Join(in.Run.Context, "pr.diff"))
-	if err != nil {
-		return report, err
-	}
-	report.Summary, report.Sections, report.NotChecked = out.Summary, out.Sections, out.NotChecked
-	report.Findings, report.Rejected = reviewer.Check(out, in.Set, reviewer.DiffFiles(diff))
-	if report.Findings == nil {
-		report.Findings = []reviewer.Finding{}
-	}
-	return report, save(dir, "result.json", report)
+	r.Summary, r.Sections, r.NotChecked = out.Summary, out.Sections, out.NotChecked
+	r.Findings, r.Rejected = reviewer.Check(out, in.Set, reviewer.DiffFiles(diff))
+	return nil
 }
 
 // checkInit refuses a session with tools beyond the read-only ones, any MCP

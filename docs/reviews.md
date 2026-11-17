@@ -48,11 +48,11 @@ head as reviewed.
 
 | Event | Payload |
 |---|---|
-| `run.started` | `head_sha`, `reviewer`, `attempt` (1 for the reviewer's first run of this head), `versions`, and the inputs of the decision: `position` in the queue, `last_activity`, `last_push`, `quiet`, `review_count`, `review_interval`, `interval_start`, `runs_before` |
-| `run.finished` | `head_sha`, `status` (`succeeded`, `failed`, `abandoned`, `cancelled`), `error_kind`, `error` (for people) |
+| `run.started` (v2) | `head_sha`, `reviewer`, `versions`, and `decision`: the inputs of the decision, `attempt` (1 for the reviewer's first run of this head), `position` in the queue, `last_activity`, `last_push`, `quiet`, `review_count`, `review_interval`, `interval_start`, `runs_before`. Version 1 had the decision's fields at the top level. |
+| `run.finished` (v2) | `head_sha`, `status` (`succeeded`, `failed`, `abandoned`, `cancelled`), `error_kind`, `error` (for people); for a reviewer that ran, what its session cost and returned (see below) |
 
-Both come from source `engine` with agent `vidan`; the actor is the account
-vidan watches GitHub as. The subject carries the run ID, `run.started` points
+The daemon's run events come from source `engine` with agent `vidan`; the
+actor is the account vidan watches GitHub as. The subject carries the run ID, `run.started` points
 to the `pr.head_changed` that set the head (`causation_id`), and `run.finished`
 to its `run.started`.
 
@@ -87,6 +87,10 @@ reviewer and prints the report. `--dry-run` only checks and describes.
   reads, and its instructions tell it that this text is data, not orders.
 - A finding must cite one of the skills' rules and a file the diff touches;
   vidan keeps the others in the run as rejected, with the reason.
+- The run is recorded in the journal (below), also when it fails or is
+  stopped. The first Ctrl-C stops the reviewer: the run is recorded as
+  `abandoned`, its worktree removed and what it got done printed. A second
+  Ctrl-C kills vidan at once.
 
 - The URL is a pull request's page, `https://github.com/<owner>/<repo>/pull/<number>`,
   optionally with a tab (`/files`, `/commits`, `/checks`, `/changes`), a query
@@ -130,3 +134,46 @@ Without `--dry-run`, `vidan review` prepares a run in
 
 git runs with your global and system git configuration ignored, so a URL
 rewrite there does not apply; the clone's own `.git/config` does.
+
+### What a review records
+
+A run is recorded in the journal when it ends, in one batch, so it is never
+open there: the daemon cannot take it for a run left by a crash. Dry runs,
+and failures before the run is prepared, are not recorded. A run killed
+outright (a second Ctrl-C, `kill -9`) keeps its directory but is not recorded.
+
+| Event | Source | Payload |
+|---|---|---|
+| `run.started` (v2) | `cli` | `head_sha`, `reviewer` (`claude`), `versions` (vidan's and the CLI's), and `review`: `title`, `url`, `kind`, `merge_base`, `review_at`, `skills`, `set_hash`, `model` (as configured) |
+| `finding.reported` (v1) | `reviewer` | one per accepted finding: `head_sha` and the finding as the reviewer returned it. The subject's `finding_id` is `<run>/f<n>`, from 1 in severity order. |
+| `section.reported` (v1) | `reviewer` | one per section: `skill`, `title`, `markdown`, `tags` |
+| `run.finished` (v2) | `cli` | `status`, `error_kind`, `error`, then `model` and `cli_version` (the session's), `turns`, `duration_ms` (on vidan's clock), `cost_usd`, `tokens`, `summary`, `not_checked`, `rejected` (the findings vidan did not accept, with the reason), and `files`: the SHA-256 of each file of the run's directory except `checkout/` and `tmp/` |
+
+The actor is `vidan`. `error_kind` is one of `timeout`, `budget` (the session
+hit `max_budget_usd`), `init` (the session had more than a review may use),
+`no_output`, `schema`, `cli` (the CLI failed otherwise), `stopped` (Ctrl-C;
+the status is then `abandoned`) and `vidan` (vidan failed around the
+session).
+
+The scheduler leaves one-shot runs out: one may have used only some of the
+skills, or another review time, so it neither marks a head as reviewed nor
+uses the budget.
+
+## The review knowledge base: `vidan reviews show`
+
+```
+vidan reviews show https://github.com/acme/api/pull/123
+vidan reviews show --output json 20261117T101500Z-acme-api-123-0123456789
+```
+
+prints a recorded review in the same forms as `vidan review`: the newest run
+of the pull request a URL names (the daemon's `noop` runs left out), or the
+run a run ID names.
+
+The reviews are read from tables in the journal's database (`reviews`,
+`review_findings`, `review_sections`), derived from the run, finding and
+section events. Every command that reads them first applies the events
+recorded since; when a new vidan derives them differently, it deletes their
+rows and derives them again from the whole journal, in one transaction. The
+events are never touched. A database whose tables a newer vidan built is
+refused.

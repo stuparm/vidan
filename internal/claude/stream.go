@@ -76,10 +76,26 @@ type Result struct {
 // grace is how long a run may take to exit after SIGINT before it is killed.
 const grace = 15 * time.Second
 
+// Errors of Run, for errors.Is. Any other error is the CLI's own failure.
+var (
+	// ErrStopped: ctx ended, for example on Ctrl-C.
+	ErrStopped = errors.New("the run was stopped")
+	// ErrTimeout: the run did not finish within its timeout.
+	ErrTimeout = errors.New("the run timed out")
+	// ErrInit: the session was refused by CheckInit, or its init event was
+	// unreadable.
+	ErrInit = errors.New("the session was stopped before it ran")
+	// ErrBudget: the session hit its spending limit.
+	ErrBudget = errors.New("the run hit its budget")
+)
+
 // Run runs the invocation to its end and returns its init and result
-// events. A run that ends without a result event is an error; so is one the
-// CLI reports as an error, but its result is returned too.
+// events. A run that ends without a successful result event is an error; the
+// result is returned whenever the CLI printed one, so that what a stopped or
+// failed run cost is known. A successful result counts even if ctx or the
+// timeout ended the run while the result was on its way.
 func Run(ctx context.Context, inv Invocation) (Init, Result, error) {
+	parent := ctx
 	if inv.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, inv.Timeout)
@@ -144,17 +160,25 @@ func Run(ctx context.Context, inv Invocation) (Init, Result, error) {
 		}
 	}
 	waitErr := cmd.Wait()
+	var res Result
+	if result != nil {
+		res = *result
+	}
 	switch {
 	case initErr != nil:
-		return init, Result{}, fmt.Errorf("the session was stopped before it ran: %w", initErr)
-	case ctx.Err() != nil && result == nil:
-		return init, Result{}, fmt.Errorf("the run did not finish within %s: %w", inv.Timeout, ctx.Err())
+		return init, res, fmt.Errorf("%w: %w", ErrInit, initErr)
+	case result != nil && !result.IsError && result.Subtype == "success":
+		return init, res, nil
+	case parent.Err() != nil:
+		return init, res, fmt.Errorf("%w: %w", ErrStopped, context.Cause(parent))
+	case ctx.Err() != nil:
+		return init, res, fmt.Errorf("%w: the run did not finish within %s", ErrTimeout, inv.Timeout)
 	case result == nil:
-		return init, Result{}, fmt.Errorf("the CLI exited without a result (%v): %s", waitErr, strings.TrimSpace(stderr.String()))
-	case result.IsError || result.Subtype != "success":
-		return init, *result, fmt.Errorf("the run ended with %s: %s", result.Subtype, strings.TrimSpace(result.Result))
+		return init, res, fmt.Errorf("the CLI exited without a result (%v): %s", waitErr, strings.TrimSpace(stderr.String()))
+	case strings.Contains(result.Subtype, "budget"):
+		return init, res, fmt.Errorf("%w: the run ended with %s: %s", ErrBudget, result.Subtype, strings.TrimSpace(result.Result))
 	}
-	return init, *result, nil
+	return init, res, fmt.Errorf("the run ended with %s: %s", result.Subtype, strings.TrimSpace(result.Result))
 }
 
 // toolUses returns the tool calls in an assistant event.

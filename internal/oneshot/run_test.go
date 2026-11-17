@@ -26,11 +26,14 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestPrepare(t *testing.T) {
+// newClone makes a local clone with a base commit on main and a feature
+// branch one commit ahead, and returns its directory, base and head.
+func newClone(t *testing.T) (clone, base, head string) {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
 	}
-	clone := t.TempDir()
+	clone = t.TempDir()
 	gitIn(t, clone, "init", "-q", "-b", "main")
 	write := func(p, content string) {
 		if err := os.WriteFile(filepath.Join(clone, p), []byte(content), 0o644); err != nil {
@@ -40,13 +43,17 @@ func TestPrepare(t *testing.T) {
 	write("a.go", "package a\n")
 	gitIn(t, clone, "add", "-A")
 	gitIn(t, clone, "commit", "-q", "-m", "base")
-	base := gitIn(t, clone, "rev-parse", "HEAD")
+	base = gitIn(t, clone, "rev-parse", "HEAD")
 	gitIn(t, clone, "checkout", "-q", "-b", "feature")
 	write("a.go", "package a // feature\n")
 	gitIn(t, clone, "commit", "-q", "-am", "feat: change a", "-m", "Because ABC-1.")
-	head := gitIn(t, clone, "rev-parse", "HEAD")
+	head = gitIn(t, clone, "rev-parse", "HEAD")
 	gitIn(t, clone, "checkout", "-q", "main")
+	return clone, base, head
+}
 
+func TestPrepare(t *testing.T) {
+	clone, base, head := newClone(t)
 	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 	state := t.TempDir()
 	pr := github.PullRequest{Number: 42, Title: "feat: change a", Body: "body", State: "open", HTMLURL: "https://github.com/acme/api/pull/42",

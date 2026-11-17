@@ -31,6 +31,7 @@ commands:
   queue     print the pull requests that wait for a review (vidan queue -h for flags)
   skills    print the skills each repository is reviewed with (vidan skills -h for flags)
   review    review one pull request by its URL (vidan review -h for flags)
+  reviews   show a recorded review (vidan reviews show -h for flags)
   events    print events from the journal (vidan events -h for flags)
   version   print the version
 `
@@ -62,6 +63,8 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 		return runQueue(ctx, args[1:], out)
 	case "review":
 		return runReview(ctx, args[1:], out)
+	case "reviews":
+		return runReviews(ctx, args[1:], out)
 	case "skills":
 		return runSkills(args[1:], out)
 	case "events":

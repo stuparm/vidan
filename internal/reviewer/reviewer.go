@@ -9,47 +9,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/skillset"
 )
 
 // Severities, most severe first.
 var Severities = []string{"P0", "P1", "P2", "P3"}
 
-// Evidence backs a finding: what was read or measured, and where.
-type Evidence struct {
-	Source string `json:"source"` // e.g. "pkg/core/x.go:12-20" or "metrics, 7 d to T"
-	Detail string `json:"detail"`
-}
-
-// Finding is one problem the reviewer reports.
-type Finding struct {
-	Rule      string     `json:"rule"` // skill/ID
-	Severity  string     `json:"severity"`
-	Path      string     `json:"path"`
-	LineStart int        `json:"line_start"`
-	LineEnd   int        `json:"line_end"`
-	Symbol    string     `json:"symbol,omitempty"`
-	Title     string     `json:"title"`
-	Body      string     `json:"body"`
-	Evidence  []Evidence `json:"evidence"`
-}
-
-// Tags make a section findable later.
-type Tags struct {
-	Services    []string `json:"services,omitempty"`
-	EntryPoints []string `json:"entry_points,omitempty"`
-	Alerts      []string `json:"alerts,omitempty"`
-	Tickets     []string `json:"tickets,omitempty"`
-}
-
-// Section is a part of the review that is not a finding, such as a blast
-// radius or the reasons for the change.
-type Section struct {
-	Skill    string `json:"skill"`
-	Title    string `json:"title"`
-	Markdown string `json:"markdown"`
-	Tags     Tags   `json:"tags"`
-}
+// The reviewer's output types are the journal's payload types: a finding
+// the reviewer returns is recorded as it is.
+type (
+	Evidence = event.Evidence
+	Finding  = event.Finding
+	Tags     = event.Tags
+	Section  = event.Section
+	Rejected = event.Rejected
+)
 
 // Output is what the reviewer returns, as the schema describes it.
 type Output struct {
@@ -57,12 +32,6 @@ type Output struct {
 	Findings   []Finding `json:"findings"`
 	Sections   []Section `json:"sections"`
 	NotChecked []string  `json:"not_checked"`
-}
-
-// Rejected is a finding vidan did not accept, and why.
-type Rejected struct {
-	Finding Finding `json:"finding"`
-	Reason  string  `json:"reason"`
 }
 
 // RuleIDs returns every rule of the set as skill/ID, in set order.

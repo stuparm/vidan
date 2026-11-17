@@ -93,11 +93,18 @@ type Plan struct {
 
 // Compute computes the plan from the queue and the journal's run events, as of
 // now.
+//
+// Runs of one-shot reviews (Source cli) are left out: they are never open,
+// and one may have reviewed with only some of the skills or as of another
+// time, so it neither marks a head as reviewed nor uses the budget.
 func Compute(q queue.Queue, events []event.Event, s Settings, now time.Time) (Plan, error) {
 	runs := make(map[string]*Run)
 	finished := make(map[string]event.RunFinished)
 	finishedAt := make(map[string]time.Time)
 	for _, e := range events {
+		if e.Source == event.SourceCLI {
+			continue
+		}
 		switch e.Type {
 		case event.TypeRunStarted:
 			var p event.RunStarted
@@ -237,7 +244,7 @@ func (s *Scheduler) Settings() Settings { return s.settings }
 // Load reads the journal and computes the plan. me is the login of the account
 // vidan watches GitHub as.
 func Load(ctx context.Context, j *journal.Journal, rules queue.Rules, me string, s Settings, now time.Time) (Plan, error) {
-	evs, err := j.Read(ctx, journal.Query{})
+	evs, err := j.Read(ctx, journal.Query{ExcludeTypes: event.ReportTypes})
 	if err != nil {
 		return Plan{}, err
 	}
@@ -294,9 +301,9 @@ func (s *Scheduler) Tick(ctx context.Context, rules queue.Rules, me string) (Res
 	res.Run = &run
 	fin := event.RunFinished{HeadSHA: run.Head, Status: event.RunSucceeded}
 	if err := s.reviewer.Review(ctx, Job{RunID: run.ID, Repo: run.Repo, PR: run.PR, Head: run.Head}); err != nil {
-		fin.Status, fin.ErrorKind, fin.Error = event.RunFailed, "reviewer", err.Error()
+		fin.Status, fin.ErrorKind, fin.Error = event.RunFailed, event.ErrorReviewer, err.Error()
 		if ctx.Err() != nil { // vidan is stopping: no one runs it any more
-			fin.Status, fin.ErrorKind = event.RunAbandoned, "stopped"
+			fin.Status, fin.ErrorKind = event.RunAbandoned, event.ErrorStopped
 		}
 	}
 	res.Status = fin.Status
@@ -305,14 +312,15 @@ func (s *Scheduler) Tick(ctx context.Context, rules queue.Rules, me string) (Res
 
 func (s *Scheduler) start(ctx context.Context, it Item, plan Plan, me string) (Run, error) {
 	run := Run{ID: s.newID(), Repo: it.Repo, PR: it.PR, Head: it.Head, Reviewer: s.reviewer.Name(), StartedAt: s.now()}
-	payload := event.RunStarted{
-		HeadSHA: it.Head, Reviewer: run.Reviewer, Attempt: it.Attempts + 1, Versions: s.versions,
-		Position: it.Position, LastActivity: it.LastActivity, LastPush: it.LastPush, Quiet: s.settings.Quiet.String(),
-		ReviewCount: s.settings.Budget.Count, IntervalStart: plan.IntervalStart, RunsBefore: plan.RunsInInterval,
+	decision := &event.RunDecision{
+		Attempt: it.Attempts + 1, Position: it.Position, LastActivity: it.LastActivity, LastPush: it.LastPush,
+		Quiet: s.settings.Quiet.String(), ReviewCount: s.settings.Budget.Count, IntervalStart: plan.IntervalStart,
+		RunsBefore: plan.RunsInInterval,
 	}
 	if s.settings.Budget.Count > 0 {
-		payload.ReviewInterval = s.settings.Budget.Interval.String()
+		decision.ReviewInterval = s.settings.Budget.Interval.String()
 	}
+	payload := event.RunStarted{HeadSHA: it.Head, Reviewer: run.Reviewer, Versions: s.versions, Decision: decision}
 	ev, err := s.event(event.TypeRunStarted, run, me, it.HeadEventID, payload)
 	if err != nil {
 		return Run{}, err

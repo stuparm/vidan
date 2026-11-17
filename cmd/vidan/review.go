@@ -3,13 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -17,18 +18,31 @@ import (
 	"github.com/stuparm/vidan/internal/claude"
 	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/github"
+	"github.com/stuparm/vidan/internal/journal"
 	"github.com/stuparm/vidan/internal/oneshot"
 	"github.com/stuparm/vidan/internal/reviewer"
+	"github.com/stuparm/vidan/internal/reviews"
 	"github.com/stuparm/vidan/internal/skillset"
 )
 
 // runReview reviews one pull request named by its URL, outside the queue: it
 // checks everything a review needs, prepares the run (the pull request checked
 // out as a worktree of the local clone, and the context snapshot), runs the
-// reviewer read-only, and prints the report on stdout. With -dry-run it only
-// checks and describes. What it does goes to stderr, so that stdout carries
-// only the report.
+// reviewer read-only, records the run in the journal, and prints the report
+// on stdout. With -dry-run it only checks and describes. What it does goes to
+// stderr, so that stdout carries only the report.
+//
+// The first Ctrl-C stops the reviewer; the run is still recorded (abandoned),
+// its worktree removed and what it got done printed. A second Ctrl-C kills
+// vidan at once.
 func runReview(ctx context.Context, args []string, out io.Writer) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		stop() // the next signal is not caught: it kills
+	}()
+
 	flags := flag.NewFlagSet("review", flag.ContinueOnError)
 	merged := flags.Bool("merged", false, "allow a merged pull request; it is reviewed as of its merge")
 	asOfFlag := flags.String("as-of", "", "review as of this UTC time (RFC 3339) instead")
@@ -104,6 +118,8 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	if lib, err := skillset.Load(cfg.Review.SkillsDir); err != nil {
 		fail("skills: %v", err)
 	} else if set, err = lib.Set(names); err != nil {
+		fail("skills: %v", err)
+	} else if err := oneshot.CheckSkills(set); err != nil {
 		fail("skills: %v", err)
 	} else {
 		var names []string
@@ -201,6 +217,17 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The journal is opened before anything is spent, so that a run that
+	// cannot be recorded does not run.
+	journalPath, err := config.JournalPath()
+	if err != nil {
+		return err
+	}
+	j, err := journal.Open(ctx, journalPath)
+	if err != nil {
+		return fmt.Errorf("the journal: %w", err)
+	}
+	defer j.Close()
 	started := time.Now()
 	run, err := oneshot.Prepare(ctx, oneshot.Input{
 		StateDir: stateDir, Repo: name, PR: pr, Target: target, LocalDir: r.LocalDir,
@@ -211,29 +238,52 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("preparing the run: %w", err)
 	}
 	fmt.Fprintf(info, "run           %s (prepared in %s)\n", run.Dir, time.Since(started).Round(100*time.Millisecond))
+	// Whatever happens from here, the worktree goes, also when ctx ended.
+	done := context.WithoutCancel(ctx)
+	removeWorktree := func() {
+		if err := run.Cleanup(done); err != nil {
+			fmt.Fprintf(os.Stderr, "removing the worktree %s: %v\n", run.Checkout, err)
+		}
+	}
 	if !*keep {
-		defer func() {
-			if err := run.Cleanup(context.WithoutCancel(ctx)); err != nil {
-				fmt.Fprintf(os.Stderr, "removing the worktree %s: %v\n", run.Checkout, err)
-			}
-		}()
+		defer removeWorktree() // a no-op once removed
 	}
 	fmt.Fprintln(info, "reviewing")
 	var progress io.Writer
 	if !*quiet {
 		progress = os.Stderr
 	}
-	report, err := oneshot.Review(ctx, oneshot.ReviewInput{
+	report, reviewErr := oneshot.Review(ctx, oneshot.ReviewInput{
 		Run: run, Repo: name, PR: pr, Target: target, Set: set, Claude: *cl, CLIVersion: cliVersion, Progress: progress,
 	})
-	if err != nil {
-		return fmt.Errorf("the review failed (run %s): %w", run.Dir, err)
+
+	// Record, bring the review tables up to date, remove the worktree, then
+	// print: the run is kept even if printing fails or vidan is killed.
+	recordErr := oneshot.Record(done, j, run, report, cl.Model, map[string]string{"vidan": version, "claude": cliVersion})
+	if recordErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: the run was not recorded in the journal: %v\n", recordErr)
+	} else if err := reviews.Sync(done, j); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: the review tables were not updated (vidan reviews show will retry): %v\n", err)
 	}
 	if *keep {
 		fmt.Fprintf(info, "checkout      %s (kept; remove with: git -C %s worktree remove --force %s)\n", run.Checkout, run.LocalDir, run.Checkout)
+	} else {
+		removeWorktree()
 	}
 	fmt.Fprintln(info)
-	switch *output {
+	printErr := printReport(out, *output, report)
+	switch {
+	case reviewErr != nil:
+		return fmt.Errorf("the review did not succeed (%s, run %s): %w", report.Status, run.Dir, reviewErr)
+	case recordErr != nil:
+		return recordErr
+	}
+	return printErr
+}
+
+// printReport writes the report in the form --output names.
+func printReport(out io.Writer, output string, report reviewer.Report) error {
+	switch output {
 	case "json":
 		b, err := json.MarshalIndent(report, "", "  ")
 		if err != nil {
@@ -277,21 +327,27 @@ func pickSkills(repoSkills []string, flag string) ([]string, error) {
 
 // parseWithURL parses flags given before or after the one URL argument.
 func parseWithURL(flags *flag.FlagSet, args []string) (string, error) {
+	return parseOneArg(flags, args, "vidan review", "a pull request URL")
+}
+
+// parseOneArg parses flags given before or after the one argument command
+// takes, which is what.
+func parseOneArg(flags *flag.FlagSet, args []string, command, what string) (string, error) {
 	if err := flags.Parse(args); err != nil {
 		return "", err
 	}
 	if flags.NArg() == 0 {
 		flags.Usage()
-		return "", errors.New("vidan review needs a pull request URL")
+		return "", fmt.Errorf("%s needs %s", command, what)
 	}
-	url, rest := flags.Arg(0), flags.Args()[1:]
+	arg, rest := flags.Arg(0), flags.Args()[1:]
 	if err := flags.Parse(rest); err != nil {
 		return "", err
 	}
 	if flags.NArg() > 0 {
-		return "", fmt.Errorf("vidan review takes one URL, got also %q", flags.Args())
+		return "", fmt.Errorf("%s takes one argument, got also %q", command, flags.Args())
 	}
-	return url, nil
+	return arg, nil
 }
 
 func stamp(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }

@@ -94,6 +94,14 @@ func TestCompute(t *testing.T) {
 		{"another reviewer's runs do not count", []queue.Entry{waiting(1, "a", 0)}, func(r *runs) {
 			r.run("r1", 1, "a", "other", event.RunSucceeded, 1).run("r2", 1, "x", "other", event.RunSucceeded, 2).run("r3", 1, "y", "other", event.RunSucceeded, 3)
 		}, nil, 40, "#1 next"},
+		{"one-shot runs are left out", []queue.Entry{waiting(1, "a", 0), waiting(2, "b", 0)}, func(r *runs) {
+			// Same reviewer name, a success on #1's head, an open run on #2:
+			// none of it reviews, holds the queue or uses the budget.
+			r.run("c1", 1, "a", "noop", event.RunSucceeded, 1).run("c2", 2, "b", "noop", event.RunSucceeded, 3).started("c3", 2, "b", "noop", 5)
+			for i := range r.events {
+				r.events[i].Source = event.SourceCLI
+			}
+		}, func(s *Settings) { s.Budget.Count = 1 }, 40, "#1 next, #2 ready"},
 		{"one head of two pull requests", []queue.Entry{waiting(1, "same", 0), waiting(2, "same", 0)}, func(r *runs) {
 			r.run("r1", 1, "same", "noop", event.RunSucceeded, 1)
 		}, nil, 40, "#1 reviewed, #2 next"},
@@ -257,9 +265,14 @@ func TestTick(t *testing.T) {
 		started.Subject.RunID != "run1" || started.CausationID == "" {
 		t.Errorf("run.started envelope = %+v", started)
 	}
-	if sp.HeadSHA != "a" || sp.Reviewer != "noop" || sp.Attempt != 1 || sp.Position != 1 || sp.Versions["vidan"] != "test" ||
-		sp.ReviewCount != 5 || sp.ReviewInterval != "24h0m0s" || !sp.IntervalStart.Equal(t0) || sp.RunsBefore != 0 || sp.Quiet != "30m0s" {
-		t.Errorf("run.started = %+v", sp)
+	d := sp.Decision
+	if sp.HeadSHA != "a" || sp.Reviewer != "noop" || sp.Versions["vidan"] != "test" || sp.Review != nil || d == nil ||
+		d.Attempt != 1 || d.Position != 1 || d.ReviewCount != 5 || d.ReviewInterval != "24h0m0s" || !d.IntervalStart.Equal(t0) ||
+		d.RunsBefore != 0 || d.Quiet != "30m0s" {
+		t.Errorf("run.started = %+v, decision %+v", sp, d)
+	}
+	if started.SchemaVersion != 2 {
+		t.Errorf("run.started schema version %d, want 2", started.SchemaVersion)
 	}
 	if finished.CausationID != started.ID || !strings.Contains(string(finished.Data), `"status":"succeeded"`) {
 		t.Errorf("run.finished = %s (causation %s), want succeeded, caused by the start", finished.Data, finished.CausationID)

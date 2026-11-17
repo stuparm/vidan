@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stuparm/vidan/internal/config"
+	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/journal"
 	"github.com/stuparm/vidan/internal/poller"
 	"github.com/stuparm/vidan/internal/queue"
@@ -53,7 +54,7 @@ func runQueue(ctx context.Context, args []string, out io.Writer) error {
 	if !ok {
 		return errors.New("the journal does not yet say which GitHub account vidan watches as: run `vidan run` first")
 	}
-	evs, err := j.Read(ctx, journal.Query{})
+	evs, err := j.Read(ctx, journal.Query{ExcludeTypes: event.ReportTypes})
 	if err != nil {
 		return err
 	}

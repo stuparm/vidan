@@ -75,6 +75,9 @@ func Decide(pr github.PullRequest, allowMerged bool, now, asOf time.Time) (Targe
 		}
 		t.At, t.AtFrom = asOf, AtAsOf
 	}
+	// The review time is kept to the second, the precision every record of
+	// it has.
+	t.At = t.At.UTC().Truncate(time.Second)
 	t.Old = now.Sub(t.At) > Retention
 	return t, nil
 }
