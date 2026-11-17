@@ -28,6 +28,10 @@ type Invocation struct {
 	Events io.Writer
 	// OnToolUse is called for each tool call the model makes.
 	OnToolUse func(ToolUse)
+	// OnToolResult is called for each tool result the CLI returns to the
+	// model. An error stops the run, as CheckInit's does: the call broke a
+	// rule of the run (ErrAudit).
+	OnToolResult func(ToolResult) error
 	// CheckInit vets the session the CLI started; an error stops the run
 	// before the model's first call has done anything.
 	CheckInit func(Init) error
@@ -48,8 +52,16 @@ type Init struct {
 
 // ToolUse is one tool call.
 type ToolUse struct {
+	ID    string          `json:"id"`
 	Name  string          `json:"name"`
 	Input json.RawMessage `json:"input"`
+}
+
+// ToolResult is the CLI's result of one tool call.
+type ToolResult struct {
+	ToolUseID string
+	IsError   bool
+	Text      string // the result's text, or its first text block
 }
 
 // Usage counts tokens.
@@ -87,6 +99,8 @@ var (
 	ErrInit = errors.New("the session was stopped before it ran")
 	// ErrBudget: the session hit its spending limit.
 	ErrBudget = errors.New("the run hit its budget")
+	// ErrAudit: OnToolResult stopped the run.
+	ErrAudit = errors.New("a tool call broke the run's rules")
 )
 
 // Run runs the invocation to its end and returns its init and result
@@ -120,7 +134,7 @@ func Run(ctx context.Context, inv Invocation) (Init, Result, error) {
 
 	var init Init
 	var result *Result
-	var initErr error
+	var initErr, auditErr error
 	r := bufio.NewReaderSize(stdout, 1<<20)
 	for {
 		line, err := r.ReadBytes('\n')
@@ -147,6 +161,16 @@ func Run(ctx context.Context, inv Invocation) (Init, Result, error) {
 					for _, tu := range toolUses(line) {
 						inv.OnToolUse(tu)
 					}
+				// Once ctx has ended the run is being stopped, and how it ended
+				// (stopped, timed out) is what counts, not a late result.
+				case head.Type == "user" && inv.OnToolResult != nil && auditErr == nil && ctx.Err() == nil:
+					for _, tr := range toolResults(line) {
+						if err := inv.OnToolResult(tr); err != nil {
+							auditErr = err
+							stop(err)
+							break
+						}
+					}
 				case head.Type == "result":
 					var res Result
 					if jerr := json.Unmarshal(line, &res); jerr == nil {
@@ -167,6 +191,8 @@ func Run(ctx context.Context, inv Invocation) (Init, Result, error) {
 	switch {
 	case initErr != nil:
 		return init, res, fmt.Errorf("%w: %w", ErrInit, initErr)
+	case auditErr != nil:
+		return init, res, fmt.Errorf("%w: %w", ErrAudit, auditErr)
 	case result != nil && !result.IsError && result.Subtype == "success":
 		return init, res, nil
 	case parent.Err() != nil:
@@ -199,6 +225,48 @@ func toolUses(line []byte) []ToolUse {
 		if c.Type == "tool_use" {
 			out = append(out, c.ToolUse)
 		}
+	}
+	return out
+}
+
+// toolResults returns the tool results in a user event.
+func toolResults(line []byte) []ToolResult {
+	var ev struct {
+		Message struct {
+			Content []struct {
+				Type      string          `json:"type"`
+				ToolUseID string          `json:"tool_use_id"`
+				IsError   bool            `json:"is_error"`
+				Content   json.RawMessage `json:"content"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &ev) != nil {
+		return nil
+	}
+	var out []ToolResult
+	for _, c := range ev.Message.Content {
+		if c.Type != "tool_result" {
+			continue
+		}
+		tr := ToolResult{ToolUseID: c.ToolUseID, IsError: c.IsError}
+		var text string
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		switch {
+		case json.Unmarshal(c.Content, &text) == nil:
+			tr.Text = text
+		case json.Unmarshal(c.Content, &blocks) == nil:
+			for _, b := range blocks {
+				if b.Type == "text" {
+					tr.Text = b.Text
+					break
+				}
+			}
+		}
+		out = append(out, tr)
 	}
 	return out
 }

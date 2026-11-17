@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/stuparm/vidan/internal/checkout"
 	"github.com/stuparm/vidan/internal/github"
+	"github.com/stuparm/vidan/internal/skillset"
 )
 
 // DiffLimit is the largest diff a review takes (D19): a bigger pull request
@@ -29,9 +31,17 @@ type Run struct {
 	// Checkout is the worktree of the local clone at the pull request's head.
 	Checkout string
 	// Tmp is the reviewer's temporary directory.
-	Tmp       string
+	Tmp string
+	// Skills is the copy of the set's skills the reviewer reads and runs;
+	// empty without a set.
+	Skills string
+	// Zdot is an empty directory the reviewer's shell reads its zsh
+	// configuration from, so that none of the user's applies.
+	Zdot      string
 	MergeBase string
 	LocalDir  string
+	// GitDir is the local clone's git directory, which holds the history.
+	GitDir string
 
 	lock *runLock
 }
@@ -49,7 +59,13 @@ type Input struct {
 	// ID names the run; RunID's when empty. If a directory of that name
 	// exists, the run's ID gets a suffix.
 	ID string
+	// Set is copied into the run, when it has skills.
+	Set skillset.Set
 }
+
+// plainPath matches a path the hook command, the CLI's tool rules and the
+// guard can all take as one plain word.
+var plainPath = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 
 // RunID names a run: when it was prepared, the repository, the number and
 // the head, so that a directory listing reads in time order.
@@ -69,6 +85,16 @@ func RunID(now time.Time, repo string, number int, head string) string {
 // commits stay in the clone's object store.
 func Prepare(ctx context.Context, in Input) (Run, error) {
 	runs := filepath.Join(in.StateDir, "runs")
+	if err := os.MkdirAll(runs, 0o700); err != nil {
+		return Run{}, err
+	}
+	runs, err := filepath.EvalSymlinks(runs)
+	if err != nil {
+		return Run{}, err
+	}
+	if !plainPath.MatchString(runs) {
+		return Run{}, fmt.Errorf("the state directory %s has a character other than letters, digits and _@%%+=:,./-, which a review's tool rules cannot hold", runs)
+	}
 	id := in.ID
 	if id == "" {
 		id = RunID(in.Now, in.Repo, in.PR.Number, in.PR.Head.SHA)
@@ -97,10 +123,19 @@ func Prepare(ctx context.Context, in Input) (Run, error) {
 			return Run{}, fmt.Errorf("removing the worktree of an earlier run: %w", err)
 		}
 	}
-	for _, d := range []string{r.Context, r.Tmp} {
+	for _, d := range []string{r.Context, r.Tmp, r.Zdot} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return Run{}, err
 		}
+	}
+	if len(in.Set.Skills) > 0 {
+		r.Skills = filepath.Join(r.Dir, "skills")
+		if err := copySkills(in.Set, r.Skills); err != nil {
+			return Run{}, err
+		}
+	}
+	if r.GitDir, err = checkout.GitCommonDir(ctx, in.LocalDir); err != nil {
+		return Run{}, err
 	}
 
 	head, base := in.PR.Head.SHA, in.PR.Base.SHA

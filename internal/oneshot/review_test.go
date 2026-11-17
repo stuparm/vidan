@@ -55,7 +55,8 @@ func newReviewFixture(t *testing.T, script string) reviewFixture {
 	set := skillset.Set{Skills: []skillset.Skill{{Name: "general", Rules: []skillset.Rule{{ID: "G1"}}}}, Text: "# general", Hash: "h1"}
 	return reviewFixture{
 		in: ReviewInput{Run: run, Repo: "acme/api", PR: pr, Target: target, Set: set, CLIVersion: "9.9.9",
-			Claude: config.Claude{Bin: bin, ConfigDir: t.TempDir(), Model: "m", MaxBudgetUSD: 1, Timeout: config.Span(time.Minute)}},
+			Claude: config.Claude{Bin: bin, ConfigDir: t.TempDir(), Model: "m", MaxBudgetUSD: 1, Timeout: config.Span(time.Minute)},
+			Guard:  "/usr/bin/true"}, // the fake CLI runs no hooks
 		journal: j,
 	}
 }

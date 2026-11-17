@@ -72,9 +72,14 @@ Context the reviewer needs, in prose.
 
 - The frontmatter sets `name` (the directory's name: lowercase letters, digits
   and single hyphens, at most 64 characters) and `description` (at most 1024
-  characters). `license`, `compatibility` and `metadata` are allowed;
-  `allowed-tools` is not, because vidan decides the reviewer's tools. Any other
-  key is an error.
+  characters). `license`, `compatibility` and `metadata` are allowed. Any
+  other key is an error, except `allowed-tools` (below).
+- `allowed-tools` asks for MCP tools, by exact name: a list, or one line of
+  names separated by spaces, each `mcp__<server>__<tool>`. Asking is not
+  getting: a skill that asks for a tool `review.claude.allowed_tools` does not
+  list cannot be used ([reviews.md](reviews.md#tools)). The built-in tools are
+  vidan's to give, and a skill never asks for Bash: its own scripts are what
+  Bash may run.
 - A **rule** is a top-level list item that starts with an id in brackets:
   `- [G1] …`, an uppercase letter, then letters or digits, ending in a digit.
   Findings cite rules as `api-product/P1`. Indented items, items in fenced code
@@ -93,9 +98,17 @@ Context the reviewer needs, in prose.
   and does not start with `.` or `-`. A skill has at most 200 helper files,
   each at most 1 MiB, at most 8 MiB together.
 - Only `SKILL.md` goes into the reviewer's prompt; `SKILL.md` names the helper
-  files it needs, by their path in the skill. When the reviewer comes, it will
-  get a read-only copy of exactly the files vidan read and hashed, and nothing
-  else from the skills directory.
+  files it needs, by their path in the skill. Each review gets a read-only
+  copy of exactly the files vidan read and hashed, in `<run>/skills/<name>/`,
+  and nothing else from the skills directory; the prompt names each skill's
+  copy. A file that changed on disk since vidan loaded the skills stops the
+  review (the daemon: until it restarts).
+- A script in `scripts/` ending in `.py` is run as `python3 <its path in the
+  copy>` with arguments, and nothing else runs. It must not take paths or
+  revisions from the reviewer: it reads what it needs from the environment
+  vidan sets (`VIDAN_CONTEXT`, `VIDAN_CHECKOUT`, `VIDAN_GIT_DIR`,
+  `VIDAN_MERGE_BASE`, `VIDAN_REVIEW_AT`; see [reviews.md](reviews.md#tools)),
+  and treats every argument as untrusted.
 - A `SKILL.md` is UTF-8 with LF line endings, at most 64 KiB, without a byte
   order mark, and without a line that is `<skill …>` or `</skill>`.
 

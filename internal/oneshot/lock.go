@@ -58,6 +58,7 @@ func newRun(runs, id, localDir string) (Run, error) {
 		}
 		r := Run{ID: name, Dir: dir, LocalDir: localDir, lock: lock}
 		r.Context, r.Checkout, r.Tmp = filepath.Join(dir, "context"), filepath.Join(dir, "checkout"), filepath.Join(dir, "tmp")
+		r.Zdot = filepath.Join(dir, "zdot")
 		return r, nil
 	}
 	return Run{}, fmt.Errorf("no free run directory for %s after %d tries", id, maxSuffix)

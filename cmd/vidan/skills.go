@@ -95,7 +95,7 @@ func printSkills(out io.Writer, lib skillset.Library, repos []repoSkills) error 
 	used := make(map[string]bool)
 	if len(repos) > 0 {
 		w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "\nREPO\tSKILL\tSHA\tRULES\tSIZE\tFILES")
+		fmt.Fprintln(w, "\nREPO\tSKILL\tSHA\tRULES\tSIZE\tFILES\tTOOLS")
 		for _, r := range repos {
 			repo := r.Name
 			for _, name := range r.Skills {
@@ -103,21 +103,21 @@ func printSkills(out io.Writer, lib skillset.Library, repos []repoSkills) error 
 				s, ok := lib.Skill(name)
 				switch {
 				case !ok:
-					fmt.Fprintf(w, "%s\t%s\tmissing\t\t\t\n", repo, name)
+					fmt.Fprintf(w, "%s\t%s\tmissing\t\t\t\t\n", repo, name)
 				case s.Err != nil:
-					fmt.Fprintf(w, "%s\t%s\tbroken\t\t\t\n", repo, name)
+					fmt.Fprintf(w, "%s\t%s\tbroken\t\t\t\t\n", repo, name)
 				default:
-					fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n", repo, name, s.SHA[:8], len(s.Rules), size(len(s.Raw)), files(s))
+					fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n", repo, name, s.SHA[:8], len(s.Rules), size(len(s.Raw)), files(s), tools(s))
 				}
 				repo = ""
 			}
 			set, err := lib.Set(r.Skills)
 			if err != nil {
-				fmt.Fprintf(w, "\tno set: see the errors\t\t\t\t\n")
+				fmt.Fprintf(w, "\tno set: see the errors\t\t\t\t\t\n")
 				errs = append(errs, fmt.Errorf("%s: %w", r.Name, err))
 				continue
 			}
-			fmt.Fprintf(w, "\tset %s\t\t\t%s\t\n", set.Hash[:8], size(len(set.Text)))
+			fmt.Fprintf(w, "\tset %s\t\t\t%s\t\t\n", set.Hash[:8], size(len(set.Text)))
 		}
 		if err := w.Flush(); err != nil {
 			return err
@@ -167,6 +167,23 @@ func skillSets(cfg config.Config) (map[string]skillset.Set, error) {
 		sets[r.Name] = set
 	}
 	return sets, errors.Join(errs...)
+}
+
+// tools lists the MCP tools a skill asks for, and whether it has scripts
+// (Bash), "-" for neither.
+func tools(s skillset.Skill) string {
+	var out []string
+	for _, f := range s.Files {
+		if strings.HasPrefix(f.Path, "scripts/") && strings.HasSuffix(f.Path, ".py") {
+			out = append(out, "scripts")
+			break
+		}
+	}
+	out = append(out, s.Tools...)
+	if len(out) == 0 {
+		return "-"
+	}
+	return strings.Join(out, " ")
 }
 
 // files says how many helper files a skill has and their size, "-" for none.

@@ -3,6 +3,8 @@ package oneshot
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/stuparm/vidan/internal/checkout"
@@ -23,9 +25,9 @@ type RepoCheck struct {
 }
 
 // CheckRepo checks what a review of the configured repository name needs,
-// without touching GitHub: the skills load, have rules and run no scripts,
-// and local_dir is a clone of the repository. Every check runs, so that one
-// call shows every problem.
+// without touching GitHub: the skills load and have rules, review.claude
+// allows the tools they ask for, and local_dir is a clone of the repository.
+// Every check runs, so that one call shows every problem.
 func CheckRepo(ctx context.Context, cfg config.Config, name string, r config.Repo, skills []string) RepoCheck {
 	var c RepoCheck
 	fail := func(format string, a ...any) { c.Problems = append(c.Problems, fmt.Sprintf(format, a...)) }
@@ -33,7 +35,7 @@ func CheckRepo(ctx context.Context, cfg config.Config, name string, r config.Rep
 		fail("skills: %v", err)
 	} else if c.Set, err = lib.Set(skills); err != nil {
 		fail("skills: %v", err)
-	} else if err := CheckSkills(c.Set); err != nil {
+	} else if _, err := BuildTools(c.Set, claudeOf(cfg)); err != nil {
 		fail("skills: %v", err)
 	} else if _, err := reviewer.Schema(c.Set); err != nil {
 		fail("skills: %v", err)
@@ -48,6 +50,22 @@ func CheckRepo(ctx context.Context, cfg config.Config, name string, r config.Rep
 		c.Origin, c.OriginOK = origin, true
 	}
 	return c
+}
+
+// CheckHost checks what a review needs of this machine besides the CLI:
+// the shell the reviewer's Bash runs in, and a state directory whose path
+// the hook command and the tool rules can hold as one plain word.
+func CheckHost(stateDir string) []string {
+	var problems []string
+	if info, err := os.Stat("/bin/zsh"); err != nil || info.IsDir() {
+		problems = append(problems, "/bin/zsh is missing: the reviewer's Bash runs in zsh, with ZDOTDIR set so that no user configuration applies")
+	}
+	if real, err := filepath.EvalSymlinks(stateDir); err != nil {
+		problems = append(problems, fmt.Sprintf("state directory: %v", err))
+	} else if !plainPath.MatchString(real) {
+		problems = append(problems, fmt.Sprintf("the state directory %s has a character other than letters, digits and _@%%+=:,./-", real))
+	}
+	return problems
 }
 
 // CLICheck is what CheckCLI found.
@@ -82,4 +100,13 @@ func CheckCLI(ctx context.Context, cl config.Claude) CLICheck {
 		c.Account, c.AccountOK = acct, true
 	}
 	return c
+}
+
+// claudeOf is the review.claude section, empty when there is none: then no
+// skill may ask for a tool.
+func claudeOf(cfg config.Config) config.Claude {
+	if cfg.Review.Claude == nil {
+		return config.Claude{}
+	}
+	return *cfg.Review.Claude
 }

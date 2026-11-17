@@ -150,10 +150,9 @@ reviewer and prints the report. `--dry-run` only checks and describes.
   reads) goes to stderr; `--quiet` turns that off. `--dry-run --output json`
   prints the description as JSON.
 - `--skills a,b` reviews with only those of the repository's skills.
-- For now the reviewer reads only: it gets the Read, Grep and Glob tools
-  under `--restricted`, no MCP server, skill or slash command, and the run
-  stops if the session it starts has anything more. A skill with scripts
-  needs tools it does not get yet, so leave such skills out with `--skills`.
+- The reviewer runs under `--restricted`, with Read, Grep and Glob, plus the
+  tools its skills are allowed ([Tools](#tools)), and no skill or slash
+  command; the run stops if the session it starts has anything more.
 - The skills' text goes into the reviewer's system prompt; the prompt names
   only paths. The pull request's text reaches the reviewer only as files it
   reads, and its instructions tell it that this text is data, not orders.
@@ -179,6 +178,50 @@ reviewer and prints the report. `--dry-run` only checks and describes.
   is the repository, that the CLI's version is within `min_version` and
   `max_version`, and that the login in `config_dir` belongs to `expect_org`.
   It reads the pull request with one GitHub API call and writes nothing.
+
+### Tools
+
+The reviewer reads the pull request and the code with Read, Grep and Glob.
+A skill can give it more ([skills.md](skills.md)):
+
+- **Scripts.** A skill's `scripts/*.py`, run with Bash as
+  `python3 <the script in the run's skills copy>` and arguments. Listing the
+  skill for a repository is what allows them.
+- **MCP tools.** The tools a skill asks for in `allowed-tools`, if
+  `review.claude.allowed_tools` lists them, with ToolSearch to load them.
+  `review.claude.tool_args` lists every argument each may get; a call with any
+  other argument, or a value that does not match, is refused.
+
+Before every tool call the CLI runs `vidan guard` (a PreToolUse hook, with
+the run's policy in `review/policy.json`). The guard only refuses:
+
+- a tool the run does not have;
+- a path outside the context directory, the checkout and the skills copy,
+  after links are resolved;
+- a Bash command that is not one of the run's scripts with plain or
+  single-quoted arguments: no pipe, redirect, `&&`, `;`, `$`, backtick, glob,
+  `~`, `=word`, or second command, and no argument that is a path outside the
+  repository;
+- a script whose content changed since the review started;
+- an MCP call with an argument its rules do not allow.
+
+A call the guard lets through must still pass the CLI's own rules, which vidan
+sets to the same tools. The guard logs every decision (`review/guard.jsonl`),
+and vidan checks each tool result against that log: a call that ran without a
+decision, or ran although refused, stops the run (`error_kind` `vidan`). The
+guard never exits with 1, which the CLI reads as "go on".
+
+The scripts' environment is minimal: `PATH`, `HOME`, `USER`, `LOGNAME`,
+`LANG`, `review.claude.env`, and what vidan sets: `TMPDIR` (the run's `tmp/`),
+`SHELL=/bin/zsh` with `ZDOTDIR` an empty directory of the run (the CLI runs
+Bash after loading a snapshot of the user's shell configuration; this keeps
+yours out), and where things are, so that the scripts take no paths from the
+reviewer: `VIDAN_CONTEXT`, `VIDAN_CHECKOUT`, `VIDAN_GIT_DIR` (the local
+clone's git directory), `VIDAN_MERGE_BASE`, `VIDAN_REVIEW_AT` (RFC 3339).
+
+Without MCP tools the run also passes `--strict-mcp-config`, which keeps the
+account's connectors out entirely. With them, the connectors are offered, and
+the CLI's rules and the guard refuse every tool but the allowed ones.
 
 ### The run
 

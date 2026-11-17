@@ -18,6 +18,7 @@ import (
 
 	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/event"
+	"github.com/stuparm/vidan/internal/guard"
 	"github.com/stuparm/vidan/internal/journal"
 )
 
@@ -37,6 +38,12 @@ commands:
 `
 
 func main() {
+	// The guard runs before anything else, with its own exit path: the CLI
+	// reads exit 1 from a hook as "go on", so it must never exit through
+	// run's error handling.
+	if len(os.Args) > 1 && os.Args[1] == "guard" {
+		os.Exit(guard.Main(os.Args[2:], os.Stdin, os.Stdout))
+	}
 	// Logs go to stderr, so that stdout carries only a command's output.
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if err := run(context.Background(), os.Args[1:], os.Stdout, log); err != nil {

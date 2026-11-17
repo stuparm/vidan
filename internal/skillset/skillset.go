@@ -101,6 +101,10 @@ type Skill struct {
 	// changes when SKILL.md or any helper file changes.
 	SHA   string
 	Rules []Rule
+	// Tools are the MCP tools the skill asks for in its allowed-tools
+	// frontmatter, by exact name. Asking is not getting: vidan grants only
+	// the tools review.claude.allowed_tools allows.
+	Tools []string
 	// Err says why the skill cannot be used; nil when it can.
 	Err error
 }
@@ -401,9 +405,11 @@ func readSkill(fsys fs.FS, dir string, path string) Skill {
 		default:
 			s.Description = d
 		}
-		if meta.AllowedTools.Kind != 0 {
-			errs = append(errs, fmt.Errorf("line %d: allowed-tools: vidan decides the reviewer's tools", meta.AllowedTools.Line+1))
+		tools, err := parseTools(meta.AllowedTools)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("line %d: allowed-tools: %w", meta.AllowedTools.Line+1, err))
 		}
+		s.Tools = tools
 	}
 	rules, ruleErrs := parseRules(lines, bodyStart)
 	errs = append(errs, ruleErrs...)
@@ -532,15 +538,52 @@ func checkBytes(raw []byte) []error {
 	return errs
 }
 
-// frontmatter holds the keys a SKILL.md may set: the Agent Skills keys
-// without allowed-tools.
+// mcpTool is an MCP tool's exact name, as Claude Code names it.
+var mcpTool = regexp.MustCompile(`^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$`)
+
+// parseTools reads allowed-tools: a list of names, or one string of names
+// separated by spaces. Only MCP tools may be asked for, by exact name: the
+// built-in tools are vidan's to give, and Bash is derived from the skill's
+// own scripts.
+func parseTools(n yaml.Node) ([]string, error) {
+	var names []string
+	switch n.Kind {
+	case 0:
+		return nil, nil
+	case yaml.ScalarNode:
+		names = strings.Fields(n.Value)
+	case yaml.SequenceNode:
+		for _, item := range n.Content {
+			if item.Kind != yaml.ScalarNode {
+				return nil, errors.New("not a list of tool names")
+			}
+			names = append(names, item.Value)
+		}
+	default:
+		return nil, errors.New("not a list of tool names")
+	}
+	seen := map[string]bool{}
+	var tools []string
+	for _, name := range names {
+		if !mcpTool.MatchString(name) {
+			return nil, fmt.Errorf("%q is not an MCP tool's exact name (mcp__<server>__<tool>); vidan gives the built-in tools and derives Bash from the skill's scripts", name)
+		}
+		if !seen[name] {
+			seen[name] = true
+			tools = append(tools, name)
+		}
+	}
+	return tools, nil
+}
+
+// frontmatter holds the keys a SKILL.md may set: the Agent Skills keys.
 type frontmatter struct {
 	Name          string            `yaml:"name"`
 	Description   string            `yaml:"description"`
 	License       string            `yaml:"license"`
 	Compatibility string            `yaml:"compatibility"`
 	Metadata      map[string]string `yaml:"metadata"`
-	// AllowedTools is read only to say why it is refused.
+	// AllowedTools are the MCP tools the skill asks for (parseTools).
 	AllowedTools yaml.Node `yaml:"allowed-tools"`
 }
 

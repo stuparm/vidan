@@ -70,6 +70,12 @@ func Origin(ctx context.Context, dir string) (string, error) {
 	return repo, nil
 }
 
+// GitCommonDir returns the git directory that holds the history of the clone
+// at dir, absolute, also when dir is a linked worktree.
+func GitCommonDir(ctx context.Context, dir string) (string, error) {
+	return git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+}
+
 // samePath reports whether two paths name the same directory.
 func samePath(a, b string) bool {
 	ia, errA := os.Stat(a)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -113,6 +114,11 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	repoCheck := oneshot.CheckRepo(ctx, cfg, name, r, names)
 	cliCheck := oneshot.CheckCLI(ctx, *cl)
 	problems = append(append(problems, repoCheck.Problems...), cliCheck.Problems...)
+	if stateDir, err := config.StateDir(); err != nil {
+		problems = append(problems, err.Error())
+	} else {
+		problems = append(problems, oneshot.CheckHost(stateDir)...)
+	}
 	set, cliVersion := repoCheck.Set, cliCheck.Version
 
 	setLine := ""
@@ -196,6 +202,11 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The guard hook runs this very binary, found once, now.
+	guardBin, err := selfPath()
+	if err != nil {
+		return err
+	}
 	// The journal is opened before anything is spent, so that a run that
 	// cannot be recorded does not run.
 	journalPath, err := config.JournalPath()
@@ -211,7 +222,7 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	run, err := oneshot.Prepare(ctx, oneshot.Input{
 		StateDir: stateDir, Repo: name, PR: pr, Target: target, LocalDir: r.LocalDir,
 		Fetcher: checkout.Fetcher{URL: "https://github.com/" + name + ".git", Token: token},
-		Version: version, Now: now,
+		Version: version, Now: now, Set: set,
 	})
 	if err != nil {
 		return fmt.Errorf("preparing the run: %w", err)
@@ -234,6 +245,7 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	}
 	report, reviewErr := oneshot.Review(ctx, oneshot.ReviewInput{
 		Run: run, Repo: name, PR: pr, Target: target, Set: set, Claude: *cl, CLIVersion: cliVersion, Progress: progress,
+		Guard: guardBin,
 	})
 
 	// Record, bring the review tables up to date, remove the worktree, then
@@ -348,4 +360,14 @@ func clean(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// selfPath is this binary's path, with links resolved: the CLI runs it as
+// the guard hook.
+func selfPath() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("finding vidan's own binary for the guard: %w", err)
+	}
+	return filepath.EvalSymlinks(exe)
 }

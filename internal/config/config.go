@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stuparm/vidan/internal/guard"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -95,6 +96,15 @@ type Claude struct {
 	// Env is passed to the reviewer and the scripts it runs, as is. The
 	// reviewer otherwise gets only a minimal environment.
 	Env map[string]string `yaml:"env"`
+	// AllowedTools are the MCP tools a skill may ask for, by exact name
+	// (mcp__<server>__<tool>): the upper bound. A skill that asks for a tool
+	// not listed here cannot be used.
+	AllowedTools []string `yaml:"allowed_tools"`
+	// ToolArgs are the rules for each allowed tool's arguments: every
+	// argument it may get, with a regular expression its value must match in
+	// full or the JSON type it must have. A call with any other argument is
+	// refused. Every tool in AllowedTools needs its rules.
+	ToolArgs map[string]guard.Args `yaml:"tool_args"`
 }
 
 // Unlimited is the ReviewCount without a limit.
@@ -375,10 +385,12 @@ var (
 	envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
-// reservedEnv are the variables vidan sets for the reviewer itself.
+// reservedEnv are the variables vidan sets for the reviewer itself; every
+// VIDAN_ variable is reserved too.
 var reservedEnv = map[string]bool{
 	"HOME": true, "PATH": true, "USER": true, "LOGNAME": true, "LANG": true, "TMPDIR": true,
-	"CLAUDE_CONFIG_DIR": true,
+	"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": true, "SHELL": true, "ZDOTDIR": true,
+	"GIT_CONFIG_GLOBAL": true, "GIT_CONFIG_NOSYSTEM": true, "GIT_TERMINAL_PROMPT": true,
 }
 
 // validate checks a review.claude section: every field is required.
@@ -420,11 +432,42 @@ func (c *Claude) validate() []error {
 		switch {
 		case !envName.MatchString(k):
 			errs = append(errs, fmt.Errorf("review.claude.env: %q is not a variable name", k))
-		case reservedEnv[k]:
+		case reservedEnv[k] || strings.HasPrefix(k, "VIDAN_"):
 			errs = append(errs, fmt.Errorf("review.claude.env: %s is set by vidan", k))
 		}
 	}
+	seen := map[string]bool{}
+	for i, t := range c.AllowedTools {
+		switch {
+		case !mcpTool.MatchString(t):
+			errs = append(errs, fmt.Errorf("review.claude.allowed_tools[%d]: %q is not an MCP tool's exact name (mcp__<server>__<tool>)", i, t))
+		case seen[t]:
+			errs = append(errs, fmt.Errorf("review.claude.allowed_tools[%d]: %s is listed twice", i, t))
+		case c.ToolArgs[t] == nil:
+			errs = append(errs, fmt.Errorf("review.claude.tool_args has no rules for %s: list every argument it may get", t))
+		}
+		seen[t] = true
+	}
+	for _, t := range sortedArgKeys(c.ToolArgs) {
+		if !seen[t] {
+			errs = append(errs, fmt.Errorf("review.claude.tool_args: %s is not in allowed_tools", t))
+		} else if err := c.ToolArgs[t].Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("review.claude.tool_args[%s]: %w", t, err))
+		}
+	}
 	return errs
+}
+
+// mcpTool is an MCP tool's exact name.
+var mcpTool = regexp.MustCompile(`^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$`)
+
+func sortedArgKeys(m map[string]guard.Args) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // CompareVersions compares two x.y.z versions as numbers: -1, 0 or 1. Both

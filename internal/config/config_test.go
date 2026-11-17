@@ -535,3 +535,47 @@ func TestLoadReviewer(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadToolPolicy(t *testing.T) {
+	const head = `github:
+  repos:
+    acme/api:
+      discover: ["q"]
+review:
+  claude:
+    bin: /b
+    min_version: 2.1.1
+    max_version: 2.1.9
+    config_dir: /c
+    expect_org: Acme
+    model: opus
+    max_budget_usd: 1
+    timeout: 10m
+`
+	const good = `    allowed_tools: [mcp__example__get_thing]
+    tool_args:
+      mcp__example__get_thing:
+        id: {match: "EX-[0-9]+", required: true}
+        deep: {type: boolean}
+`
+	c, err := Load(writeConfig(t, head+good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args := c.Review.Claude.ToolArgs["mcp__example__get_thing"]; !args["id"].Required || args["deep"].Type != "boolean" {
+		t.Errorf("tool_args = %+v", c.Review.Claude.ToolArgs)
+	}
+	for name, tt := range map[string]struct{ text, wantErr string }{
+		"not mcp":     {"    allowed_tools: [Bash]\n", `allowed_tools[0]: "Bash" is not an MCP tool's exact name`},
+		"no rules":    {"    allowed_tools: [mcp__example__get_thing]\n", "tool_args has no rules for mcp__example__get_thing"},
+		"rules alone": {"    tool_args:\n      mcp__example__x:\n        id: {match: x}\n", "tool_args: mcp__example__x is not in allowed_tools"},
+		"bad rule":    {"    allowed_tools: [mcp__example__x]\n    tool_args:\n      mcp__example__x:\n        id: {}\n", "argument id needs match"},
+		"unknown key": {"    allowed_tools: [mcp__example__x]\n    tool_args:\n      mcp__example__x:\n        id: {regex: x}\n", "field regex not found"},
+		"vidan env":   {"    env:\n      VIDAN_GIT_DIR: /x\n", "review.claude.env: VIDAN_GIT_DIR is set by vidan"},
+		"zdotdir env": {"    env:\n      ZDOTDIR: /x\n", "review.claude.env: ZDOTDIR is set by vidan"},
+	} {
+		if _, err := Load(writeConfig(t, head+tt.text)); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+			t.Errorf("%s: Load() = %v, want it to contain %q", name, err, tt.wantErr)
+		}
+	}
+}

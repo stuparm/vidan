@@ -27,6 +27,7 @@ type Daemon struct {
 	StateDir string
 	Version  string                  // vidan's
 	Sets     map[string]skillset.Set // by configured repository name, checked at start
+	Guard    string                  // the vidan binary, for the guard hook
 }
 
 // session is a prepared run of the daemon.
@@ -76,16 +77,18 @@ func (d *Daemon) Prepare(ctx context.Context, job scheduler.Job) scheduler.Prepa
 	run, err := Prepare(ctx, Input{
 		StateDir: d.StateDir, Repo: name, PR: pr, Target: target, LocalDir: r.LocalDir,
 		Fetcher: checkout.Fetcher{URL: "https://github.com/" + name + ".git", Token: d.Token},
-		Version: d.Version, Now: job.StartedAt, ID: job.RunID,
+		Version: d.Version, Now: job.StartedAt, ID: job.RunID, Set: set,
 	})
 	switch {
 	case errors.Is(err, checkout.ErrDiffTooLarge):
 		return scheduler.Prepared{Status: scheduler.Unreviewable, Err: err}
+	case errors.Is(err, ErrSkillsChanged):
+		return scheduler.Prepared{Status: scheduler.NotNow, Blocked: true, Err: err}
 	case err != nil:
 		return notNow(fmt.Errorf("preparing the run: %w", err))
 	}
 	in := ReviewInput{Run: run, Repo: job.Repo, PR: pr, Target: target, Set: set, Claude: cl, CLIVersion: cli.Version,
-		StartedAt: job.StartedAt}
+		StartedAt: job.StartedAt, Guard: d.Guard}
 	return scheduler.Prepared{
 		Status: scheduler.CanRun, RunID: run.ID, Review: reviews.ReviewInfo(newReport(in), cl.Model),
 		Versions: map[string]string{"claude": cli.Version}, Session: &session{run: run, in: in},

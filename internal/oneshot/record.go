@@ -41,14 +41,15 @@ func Record(ctx context.Context, j *journal.Journal, run Run, report reviewer.Re
 }
 
 // hashFiles maps the regular files of the run's directory, relative to it,
-// to their SHA-256, leaving out the checkout and the temporary directory.
+// to their SHA-256, leaving out the checkout, the temporary directory and
+// the skills copy (the set's hash covers it).
 func hashFiles(run Run) (map[string]string, error) {
 	files := map[string]string{}
 	err := filepath.WalkDir(run.Dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && (path == run.Checkout || path == run.Tmp) {
+		if d.IsDir() && (path == run.Checkout || path == run.Tmp || path == run.Skills || path == run.Zdot) {
 			return filepath.SkipDir
 		}
 		if !d.Type().IsRegular() {

@@ -2,10 +2,13 @@ package oneshot
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,13 +20,11 @@ import (
 	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/github"
+	"github.com/stuparm/vidan/internal/guard"
 	"github.com/stuparm/vidan/internal/reviewer"
 	"github.com/stuparm/vidan/internal/reviews"
 	"github.com/stuparm/vidan/internal/skillset"
 )
-
-// readOnlyTools are the only tools the reviewer gets for now.
-var readOnlyTools = []string{"Read", "Grep", "Glob"}
 
 // ReviewInput is what Review needs.
 type ReviewInput struct {
@@ -36,23 +37,11 @@ type ReviewInput struct {
 	CLIVersion string // checked before the run
 	// StartedAt is the run's start, to the second; now when zero.
 	StartedAt time.Time
+	// Guard is the vidan binary the CLI runs, as `vidan guard`, before
+	// every tool call.
+	Guard string
 	// Progress receives one line per tool call; nil for none.
 	Progress io.Writer
-}
-
-// CheckSkills refuses skills the reviewer cannot use yet: those that run
-// scripts, since it gets no tools for them.
-func CheckSkills(set skillset.Set) error {
-	var names []string
-	for _, s := range set.Skills {
-		if len(s.Files) > 0 {
-			names = append(names, s.Name)
-		}
-	}
-	if len(names) > 0 {
-		return fmt.Errorf("%s run(s) scripts, and the reviewer gets no tools for them yet: leave them out (vidan review --skills, or the repository's skills in the configuration)", strings.Join(names, ", "))
-	}
-	return nil
 }
 
 // Review runs the reviewer on a prepared run, read-only, and returns the
@@ -136,6 +125,8 @@ func cliKind(err error) string {
 		return event.ErrorInit
 	case errors.Is(err, claude.ErrBudget):
 		return event.ErrorBudget
+	case errors.Is(err, claude.ErrAudit):
+		return event.ErrorVidan
 	}
 	return event.ErrorCLI
 }
@@ -149,9 +140,16 @@ func review(ctx context.Context, in ReviewInput, dir string, r *reviewer.Report)
 	if err != nil {
 		return err
 	}
+	var skillDirs []reviewer.SkillDir
+	if in.Run.Skills != "" {
+		for _, s := range in.Set.Skills {
+			skillDirs = append(skillDirs, reviewer.SkillDir{Name: s.Name, Dir: filepath.Join(in.Run.Skills, s.Name)})
+		}
+	}
 	prompt := reviewer.Prompt(reviewer.PromptInput{
 		Repo: in.Repo, Number: in.PR.Number, Kind: in.Target.Kind, HeadSHA: in.PR.Head.SHA,
 		MergeBase: in.Run.MergeBase, ReviewAt: in.Target.At, Context: in.Run.Context, Checkout: in.Run.Checkout,
+		Skills: skillDirs,
 	})
 	instructions := filepath.Join(dir, "instructions.md")
 	for name, content := range map[string][]byte{
@@ -173,37 +171,78 @@ func review(ctx context.Context, in ReviewInput, dir string, r *reviewer.Report)
 	}
 	defer events.Close()
 
-	extra := map[string]string{
+	cl := in.Claude
+	tools, err := BuildTools(in.Set, cl)
+	if err != nil {
+		return err
+	}
+	policy, settings, err := writePolicy(in, tools, dir)
+	if err != nil {
+		return err
+	}
+	// The configured variables first, vidan's last: vidan's win.
+	extra := maps.Clone(cl.Env)
+	if extra == nil {
+		extra = map[string]string{}
+	}
+	maps.Copy(extra, map[string]string{
 		"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
 		"GIT_CONFIG_GLOBAL":                    "/dev/null",
 		"GIT_CONFIG_NOSYSTEM":                  "1",
 		"GIT_TERMINAL_PROMPT":                  "0",
 		"TMPDIR":                               in.Run.Tmp,
+		// The CLI's Bash runs in the user's shell, after a snapshot of its
+		// configuration: an empty ZDOTDIR keeps the user's zsh files out.
+		"SHELL":   "/bin/zsh",
+		"ZDOTDIR": in.Run.Zdot,
+		// What the skills' scripts read, instead of taking it as arguments.
+		"VIDAN_CONTEXT":    in.Run.Context,
+		"VIDAN_CHECKOUT":   in.Run.Checkout,
+		"VIDAN_GIT_DIR":    in.Run.GitDir,
+		"VIDAN_MERGE_BASE": in.Run.MergeBase,
+		"VIDAN_REVIEW_AT":  in.Target.At.UTC().Format(time.RFC3339),
+	})
+	rules := []string{guard.Read, guard.Grep, guard.Glob}
+	for _, sp := range policy.Scripts {
+		rules = append(rules, "Bash(python3 "+sp.Path+":*)")
 	}
-	for k, v := range in.Claude.Env {
-		extra[k] = v
+	if len(tools.MCP) > 0 {
+		rules = append(append(rules, guard.ToolSearch), tools.MCPNames()...)
 	}
-	cl := in.Claude
+	args := []string{
+		"-p", prompt,
+		"--append-system-prompt-file", instructions,
+		"--add-dir", in.Run.Checkout,
+	}
+	if in.Run.Skills != "" {
+		args = append(args, "--add-dir", in.Run.Skills)
+	}
+	args = append(args,
+		"--restricted",
+		"--tools", strings.Join(tools.Builtins, ","),
+		"--allowedTools", strings.Join(rules, " "),
+		"--settings", settings,
+	)
+	if len(tools.MCP) == 0 {
+		// It also keeps out the account's connectors, which then do not
+		// even get offered.
+		args = append(args, "--strict-mcp-config")
+	}
+	args = append(args,
+		"--disable-slash-commands",
+		"--permission-mode", "dontAsk", "--permission-prompts", "none",
+		"--output-format", "stream-json", "--verbose",
+		"--json-schema", string(schema),
+		"--no-session-persistence",
+		"--max-budget-usd", strconv.FormatFloat(cl.MaxBudgetUSD, 'f', -1, 64),
+		"--model", cl.Model,
+	)
 	inv := claude.Invocation{
-		Bin: cl.Bin, Dir: in.Run.Context, Env: claude.Env(cl.ConfigDir, extra),
-		Args: []string{
-			"-p", prompt,
-			"--append-system-prompt-file", instructions,
-			"--add-dir", in.Run.Checkout,
-			"--restricted",
-			"--tools", strings.Join(readOnlyTools, ","),
-			"--allowedTools", strings.Join(readOnlyTools, " "),
-			"--strict-mcp-config", "--disable-slash-commands",
-			"--permission-mode", "dontAsk", "--permission-prompts", "none",
-			"--output-format", "stream-json", "--verbose",
-			"--json-schema", string(schema),
-			"--no-session-persistence",
-			"--max-budget-usd", strconv.FormatFloat(cl.MaxBudgetUSD, 'f', -1, 64),
-			"--model", cl.Model,
-		},
-		Timeout:   time.Duration(cl.Timeout),
-		Events:    events,
-		CheckInit: checkInit(in.CLIVersion),
+		Bin: cl.Bin, Dir: in.Run.Context, Env: claude.Env(cl.ConfigDir, extra), Args: args,
+		Timeout:      time.Duration(cl.Timeout),
+		Events:       events,
+		CheckInit:    checkInit(in.CLIVersion, tools.Builtins),
+		OnToolResult: func(tr claude.ToolResult) error { return audit(policy.Log, tr) },
 	}
 	if in.Progress != nil {
 		inv.OnToolUse = progress(in.Progress, in.Run)
@@ -232,11 +271,81 @@ func review(ctx context.Context, in ReviewInput, dir string, r *reviewer.Report)
 	return nil
 }
 
-// checkInit refuses a session with tools beyond the read-only ones, any MCP
-// server, any skill or slash command, another permission mode, or a CLI
-// version other than the one checked before the run.
-func checkInit(version string) func(claude.Init) error {
-	allowed := append(append([]string{}, readOnlyTools...), "StructuredOutput")
+// writePolicy writes the run's guard policy, and the CLI settings that run
+// the guard before every tool call, into dir; it returns the policy and the
+// settings' path.
+func writePolicy(in ReviewInput, tools Tools, dir string) (guard.Policy, string, error) {
+	if in.Guard == "" || !plainPath.MatchString(in.Guard) {
+		return guard.Policy{}, "", fmt.Errorf("the guard binary %q is not a plain path", in.Guard)
+	}
+	roots := []string{in.Run.Context, in.Run.Checkout}
+	if in.Run.Skills != "" {
+		roots = append(roots, in.Run.Skills)
+	}
+	p := guard.Policy{
+		Roots: roots, Tools: append(slices.Clone(tools.Builtins), guard.StructuredOutput),
+		MCP: tools.MCP, Log: filepath.Join(dir, "guard.jsonl"),
+	}
+	for _, sf := range tools.Scripts {
+		p.Scripts = append(p.Scripts, guard.Script{Path: filepath.Join(in.Run.Skills, sf.Skill, filepath.FromSlash(sf.Path)), SHA256: sf.SHA})
+	}
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return guard.Policy{}, "", err
+	}
+	policyPath := filepath.Join(dir, "policy.json")
+	if err := os.WriteFile(policyPath, b, 0o600); err != nil {
+		return guard.Policy{}, "", err
+	}
+	sum := sha256.Sum256(b)
+	settings := map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{
+		"matcher": "*",
+		"hooks": []any{map[string]any{
+			"type": "command", "command": in.Guard + " guard " + policyPath + " " + hex.EncodeToString(sum[:]), "timeout": 30,
+		}},
+	}}}}
+	sb, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return guard.Policy{}, "", err
+	}
+	settingsPath := filepath.Join(dir, "settings.json")
+	return p, settingsPath, os.WriteFile(settingsPath, sb, 0o600)
+}
+
+// audit checks a tool result against the guard's log: the guard decided the
+// call, and a call it refused did not run. The CLI refuses some calls itself
+// before any hook runs (an unknown tool, invalid input); those come back as
+// errors starting with <tool_use_error>. Anything else means a hook failed
+// open, and the run stops.
+func audit(log string, tr claude.ToolResult) error {
+	b, err := os.ReadFile(log)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("reading the guard's log: %w", err)
+	}
+	var rec *guard.Record
+	for _, line := range strings.Split(string(b), "\n") {
+		var r guard.Record
+		if json.Unmarshal([]byte(line), &r) == nil && r.ToolUseID == tr.ToolUseID {
+			rec = &r
+		}
+	}
+	switch {
+	case rec == nil && tr.IsError && strings.HasPrefix(strings.TrimSpace(tr.Text), "<tool_use_error>"):
+		return nil
+	case rec == nil:
+		return fmt.Errorf("tool call %s ran without the guard's decision", tr.ToolUseID)
+	case !rec.Allow && !tr.IsError:
+		return fmt.Errorf("the guard refused %s (%s), but it ran", rec.ToolName, tr.ToolUseID)
+	}
+	return nil
+}
+
+// checkInit refuses a session with tools beyond the run's, any MCP server
+// of its own (the account's connectors never show here), any skill or slash
+// command, another permission mode, or a CLI version other than the one
+// checked before the run.
+func checkInit(version string, builtins []string) func(claude.Init) error {
+	allowed := append(slices.Clone(builtins), guard.StructuredOutput)
 	return func(i claude.Init) error {
 		var errs []error
 		for _, t := range i.Tools {
@@ -267,7 +376,10 @@ func checkInit(version string) func(claude.Init) error {
 // checkout or the context directory.
 func progress(w io.Writer, run Run) func(claude.ToolUse) {
 	rel := func(p string) string {
-		for _, root := range []string{run.Checkout, run.Context} {
+		for _, root := range []string{run.Checkout, run.Context, run.Skills} {
+			if root == "" {
+				continue
+			}
 			if r, err := filepath.Rel(root, p); err == nil && !strings.HasPrefix(r, "..") {
 				return r
 			}
@@ -279,6 +391,8 @@ func progress(w io.Writer, run Run) func(claude.ToolUse) {
 			FilePath string `json:"file_path"`
 			Path     string `json:"path"`
 			Pattern  string `json:"pattern"`
+			Command  string `json:"command"`
+			Query    string `json:"query"`
 		}
 		_ = json.Unmarshal(tu.Input, &in)
 		var line string
@@ -292,10 +406,17 @@ func progress(w io.Writer, run Run) func(claude.ToolUse) {
 			}
 		case "Glob":
 			line = "glob  " + in.Pattern
+		case "Bash":
+			line = "run   " + in.Command
+			if words, err := guard.Split(in.Command); err == nil && len(words) >= 2 && words[0] == "python3" {
+				line = "run   " + strings.Join(append([]string{rel(words[1])}, words[2:]...), " ")
+			}
+		case "ToolSearch":
+			line = "load  " + in.Query
 		case "StructuredOutput":
 			line = "answer"
 		default:
-			line = strings.ToLower(tu.Name)
+			line = "call  " + tu.Name + " " + string(tu.Input)
 		}
 		fmt.Fprintf(w, "  %s\n", strings.Join(strings.Fields(reviewer.Clean(line)), " "))
 	}

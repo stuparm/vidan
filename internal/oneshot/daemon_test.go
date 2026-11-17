@@ -69,7 +69,7 @@ echo '` + initLine + `'
 	}
 	set := skillset.Set{Skills: []skillset.Skill{{Name: "general", Rules: []skillset.Rule{{ID: "G1"}}}}, Text: "# general", Hash: "h1"}
 	f.d = &Daemon{Config: cfg, GitHub: github.NewClient(srv.URL, "token", "test"), Token: "token", StateDir: t.TempDir(),
-		Version: "test", Sets: map[string]skillset.Set{"acme/api": set}}
+		Version: "test", Sets: map[string]skillset.Set{"acme/api": set}, Guard: "/usr/bin/true"}
 	return f
 }
 

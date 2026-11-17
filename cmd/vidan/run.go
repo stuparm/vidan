@@ -131,7 +131,11 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		}
 		var reviewer scheduler.Reviewer = scheduler.Noop{}
 		if cfg.Review.Reviewer == config.ReviewerClaude {
-			reviewer = &oneshot.Daemon{Config: cfg, GitHub: gh, Token: token, StateDir: stateDir, Version: version, Sets: sets}
+			guardBin, err := selfPath()
+			if err != nil {
+				return err
+			}
+			reviewer = &oneshot.Daemon{Config: cfg, GitHub: gh, Token: token, StateDir: stateDir, Version: version, Sets: sets, Guard: guardBin}
 		}
 		newID := func(repo string, pr int, head string, at time.Time) string { return oneshot.RunID(at, repo, pr, head) }
 		sched = scheduler.New(j, reviewer, scheduler.Settings{
@@ -293,6 +297,11 @@ func preflight(ctx context.Context, cfg config.Config) error {
 		}
 	}
 	problems = append(problems, oneshot.CheckCLI(ctx, *cfg.Review.Claude).Problems...)
+	if stateDir, err := config.StateDir(); err != nil {
+		problems = append(problems, err.Error())
+	} else {
+		problems = append(problems, oneshot.CheckHost(stateDir)...)
+	}
 	if len(problems) > 0 {
 		return fmt.Errorf("vidan cannot review with claude:\n  %s", strings.Join(problems, "\n  "))
 	}

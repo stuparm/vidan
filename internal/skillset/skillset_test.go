@@ -1,6 +1,7 @@
 package skillset
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -148,7 +149,8 @@ func TestBrokenSkills(t *testing.T) {
 		{"no description", map[string]string{"x/SKILL.md": "---\nname: x\n---\n"}, "x", "description is required", ""},
 		{"long description", map[string]string{"x/SKILL.md": "---\nname: x\ndescription: " + strings.Repeat("d", 1025) + "\n---\n"}, "x", "description is over 1024", ""},
 		{"unknown key", map[string]string{"x/SKILL.md": "---\nname: x\ndescription: d\nversion: 1\n---\n"}, "x", "line 4: field version not found", ""},
-		{"allowed-tools", map[string]string{"x/SKILL.md": "---\nname: x\ndescription: d\nallowed-tools: Bash\n---\n"}, "x", "line 4: allowed-tools: vidan decides the reviewer's tools", ""},
+		{"allowed-tools asks for a built-in", map[string]string{"x/SKILL.md": "---\nname: x\ndescription: d\nallowed-tools: Bash\n---\n"}, "x", `line 4: allowed-tools: "Bash" is not an MCP tool's exact name`, ""},
+		{"allowed-tools with a pattern", map[string]string{"x/SKILL.md": "---\nname: x\ndescription: d\nallowed-tools: [mcp__example__*]\n---\n"}, "x", `"mcp__example__*" is not an MCP tool's exact name`, ""},
 		{"duplicate rule", map[string]string{"x/SKILL.md": skillMD("x", "- [G1] a\n- [G1] b\n")}, "x", "line 6: rule G1 is already at line 5", ""},
 		{"CRLF", map[string]string{"x/SKILL.md": strings.ReplaceAll(ok, "\n", "\r\n")}, "x", "use LF", ""},
 		{"BOM", map[string]string{"x/SKILL.md": "\uFEFF" + ok}, "x", "byte order mark", ""},
@@ -418,5 +420,33 @@ func TestTooManyHelperFiles(t *testing.T) {
 	s, _ := mustLoad(t, skillsDir(t, files)).Skill("x")
 	if s.Err == nil || !strings.Contains(s.Err.Error(), "more than 200 helper files") {
 		t.Errorf("Err = %v", s.Err)
+	}
+}
+
+func TestSkillTools(t *testing.T) {
+	dir := t.TempDir()
+	for name, front := range map[string]string{
+		"spaced": "allowed-tools: mcp__example__get_thing mcp__example__list_things mcp__example__get_thing\n",
+		"listed": "allowed-tools:\n  - mcp__example__get_thing\n",
+		"none":   "",
+	} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "---\nname: " + name + "\ndescription: d\n" + front + "---\n\n- [R1] A rule.\n"
+		if err := os.WriteFile(filepath.Join(dir, name, "SKILL.md"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lib, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"spaced": "[mcp__example__get_thing mcp__example__list_things]", "listed": "[mcp__example__get_thing]", "none": "[]"}
+	for name, w := range want {
+		s, _ := lib.Skill(name)
+		if s.Err != nil || fmt.Sprint(s.Tools) != w {
+			t.Errorf("%s: tools %v, err %v; want %s", name, s.Tools, s.Err, w)
+		}
 	}
 }

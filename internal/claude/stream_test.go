@@ -110,3 +110,39 @@ type badInit struct{}
 func (badInit) Error() string { return "bad init" }
 
 var errBad error = badInit{}
+
+func TestRunAudit(t *testing.T) {
+	// The fake reports two tool results, then would run long: the audit
+	// stops it at the second.
+	lines := []string{
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"u1","name":"Read","input":{}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"u1","content":"ok"}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"u2","is_error":true,"content":[{"type":"text","text":"<tool_use_error>bad</tool_use_error>"}]}]}}`,
+	}
+	script := ""
+	for _, l := range lines {
+		script += "echo '" + l + "'\n"
+	}
+	bin := fakeCLI(t, script+"exec sleep 30\n")
+	var seen []ToolResult
+	var ids []string
+	start := time.Now()
+	_, _, err := Run(context.Background(), Invocation{Bin: bin, Dir: t.TempDir(), Env: Env("/c", nil),
+		OnToolUse: func(tu ToolUse) { ids = append(ids, tu.ID) },
+		OnToolResult: func(tr ToolResult) error {
+			seen = append(seen, tr)
+			if tr.ToolUseID == "u2" {
+				return errBad
+			}
+			return nil
+		}})
+	if !errors.Is(err, ErrAudit) || !errors.Is(err, errBad) {
+		t.Errorf("Run = %v, want the audit's error", err)
+	}
+	if len(seen) != 2 || seen[0].Text != "ok" || !seen[1].IsError || seen[1].Text != "<tool_use_error>bad</tool_use_error>" || len(ids) != 1 || ids[0] != "u1" {
+		t.Errorf("results %+v, ids %v", seen, ids)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("the audit did not stop the run promptly: %s", time.Since(start))
+	}
+}

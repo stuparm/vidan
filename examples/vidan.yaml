@@ -87,3 +87,12 @@ review:
     # else of your environment reaches them.
     env:
       EXAMPLE_ACCOUNT: me@example.com
+    # The MCP tools a skill may ask for (its allowed-tools), by exact name: the
+    # upper bound. Each needs the rules for its arguments: every argument it
+    # may get, with a regular expression the value must match in full, or the
+    # JSON type it must have. A call with any other argument is refused.
+    allowed_tools: [mcp__example__get_ticket]
+    tool_args:
+      mcp__example__get_ticket:
+        id: {match: "TCK-[0-9]{1,6}", required: true}
+        includeComments: {type: boolean}
