@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -15,20 +18,25 @@ import (
 	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/github"
 	"github.com/stuparm/vidan/internal/oneshot"
+	"github.com/stuparm/vidan/internal/reviewer"
 	"github.com/stuparm/vidan/internal/skillset"
 )
 
-// runReview reviews one pull request named by its URL, outside the queue.
-// So far it checks everything a review needs, prints what it would review,
-// and, without -dry-run, prepares the run: the pull request checked out as a
-// worktree of the local clone and the context snapshot. The reviewer itself
-// comes next.
+// runReview reviews one pull request named by its URL, outside the queue: it
+// checks everything a review needs, prepares the run (the pull request checked
+// out as a worktree of the local clone, and the context snapshot), runs the
+// reviewer read-only, and prints the report on stdout. With -dry-run it only
+// checks and describes. What it does goes to stderr, so that stdout carries
+// only the report.
 func runReview(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("review", flag.ContinueOnError)
 	merged := flags.Bool("merged", false, "allow a merged pull request; it is reviewed as of its merge")
 	asOfFlag := flags.String("as-of", "", "review as of this UTC time (RFC 3339) instead")
 	dryRun := flags.Bool("dry-run", false, "check and describe the review, run nothing")
 	keep := flags.Bool("keep", false, "keep the worktree after the run (it is removed by default)")
+	skillsFlag := flags.String("skills", "", "review with only these of the repository's skills, comma-separated")
+	output := flags.String("output", "text", "the report's form on stdout: text, markdown or json")
+	quiet := flags.Bool("quiet", false, "print nothing on stderr while the review runs")
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "usage: vidan review [flags] https://github.com/<owner>/<repo>/pull/<number>")
 		flags.PrintDefaults()
@@ -36,6 +44,9 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	url, err := parseWithURL(flags, args)
 	if err != nil {
 		return err
+	}
+	if *output != "text" && *output != "markdown" && *output != "json" {
+		return fmt.Errorf("--output %q: use text, markdown or json", *output)
 	}
 	var asOf time.Time
 	if *asOfFlag != "" {
@@ -85,9 +96,14 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	fail := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
 
 	setLine := ""
+	var set skillset.Set
+	names, err := pickSkills(r.Review.Skills, *skillsFlag)
+	if err != nil {
+		return fmt.Errorf("--skills: %w", err)
+	}
 	if lib, err := skillset.Load(cfg.Review.SkillsDir); err != nil {
 		fail("skills: %v", err)
-	} else if set, err := lib.Set(r.Review.Skills); err != nil {
+	} else if set, err = lib.Set(names); err != nil {
 		fail("skills: %v", err)
 	} else {
 		var names []string
@@ -108,12 +124,13 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 
 	claudeLine := cl.Bin
 	env := claude.Env(cl.ConfigDir, nil)
-	if v, err := claude.Version(ctx, cl.Bin, env); err != nil {
+	cliVersion, err := claude.Version(ctx, cl.Bin, env)
+	if err != nil {
 		fail("claude: %v", err)
-	} else if config.CompareVersions(v, cl.MinVersion) < 0 || config.CompareVersions(v, cl.MaxVersion) > 0 {
-		fail("claude: version %s is outside review.claude %s..%s", v, cl.MinVersion, cl.MaxVersion)
+	} else if config.CompareVersions(cliVersion, cl.MinVersion) < 0 || config.CompareVersions(cliVersion, cl.MaxVersion) > 0 {
+		fail("claude: version %s is outside review.claude %s..%s", cliVersion, cl.MinVersion, cl.MaxVersion)
 	} else {
-		claudeLine += " " + v
+		claudeLine += " " + cliVersion
 	}
 	if acct, err := claude.AuthStatus(ctx, cl.Bin, env); err != nil {
 		fail("claude: login in %s: %v", cl.ConfigDir, err)
@@ -131,25 +148,52 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	if target.Old {
 		at += fmt.Sprintf("; older than %d days: metrics, profiles and logs from then may be gone", int(oneshot.Retention.Hours()/24))
 	}
-	fmt.Fprintf(out, "pull request  %s#%d  %s\n", name, number, clean(pr.Title))
-	fmt.Fprintf(out, "url           %s\n", pr.HTMLURL)
-	fmt.Fprintf(out, "author        %s\n", clean(pr.User.Login))
-	fmt.Fprintf(out, "state         %s\n", state)
-	fmt.Fprintf(out, "head          %s  base %s (%s)\n", shortSHA(pr.Head.SHA), clean(pr.Base.Ref), shortSHA(pr.Base.SHA))
-	fmt.Fprintf(out, "size          %d commits, %d files, +%d -%d\n", pr.Commits, pr.ChangedFiles, pr.Additions, pr.Deletions)
-	fmt.Fprintf(out, "review as of  %s\n", at)
-	fmt.Fprintf(out, "skills        %s\n", setLine)
-	fmt.Fprintf(out, "local clone   %s\n", localLine)
-	fmt.Fprintf(out, "claude        %s\n", claudeLine)
+	// The description goes to stdout for a dry run in text, to stderr for a
+	// review (stdout is the report's), and nowhere with --quiet.
+	info := io.Writer(os.Stderr)
+	switch {
+	case *dryRun && *output == "json":
+		info = io.Discard
+	case *dryRun:
+		info = out
+	case *quiet:
+		info = io.Discard
+	}
+	fmt.Fprintf(info, "pull request  %s#%d  %s\n", name, number, clean(pr.Title))
+	fmt.Fprintf(info, "url           %s\n", pr.HTMLURL)
+	fmt.Fprintf(info, "author        %s\n", clean(pr.User.Login))
+	fmt.Fprintf(info, "state         %s\n", state)
+	fmt.Fprintf(info, "head          %s  base %s (%s)\n", shortSHA(pr.Head.SHA), clean(pr.Base.Ref), shortSHA(pr.Base.SHA))
+	fmt.Fprintf(info, "size          %d commits, %d files, +%d -%d\n", pr.Commits, pr.ChangedFiles, pr.Additions, pr.Deletions)
+	fmt.Fprintf(info, "review as of  %s\n", at)
+	fmt.Fprintf(info, "skills        %s\n", setLine)
+	fmt.Fprintf(info, "local clone   %s\n", localLine)
+	fmt.Fprintf(info, "claude        %s\n", claudeLine)
+	if *dryRun && *output == "json" {
+		desc := map[string]any{
+			"repo": name, "number": number, "title": pr.Title, "url": pr.HTMLURL, "author": pr.User.Login,
+			"kind": target.Kind, "head_sha": pr.Head.SHA, "base_ref": pr.Base.Ref, "base_sha": pr.Base.SHA,
+			"review_at": target.At, "review_at_from": target.AtFrom, "old": target.Old, "skills": names,
+			"local_dir": r.LocalDir, "cli_version": cliVersion, "model": cl.Model, "problems": problems,
+		}
+		if set.Hash != "" {
+			desc["set_hash"] = set.Hash
+		}
+		b, err := json.MarshalIndent(desc, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s\n", b)
+	}
 	if len(problems) > 0 {
-		fmt.Fprintln(out)
+		fmt.Fprintln(os.Stderr)
 		for _, p := range problems {
-			fmt.Fprintln(out, "problem:", p)
+			fmt.Fprintln(os.Stderr, "problem:", p)
 		}
 		return fmt.Errorf("%d problem(s): the review cannot run", len(problems))
 	}
 	if *dryRun {
-		fmt.Fprintf(out, "next          check %s out as a worktree of the local clone, then review it\n", shortSHA(pr.Head.SHA))
+		fmt.Fprintf(info, "next          check %s out as a worktree of the local clone, then review it\n", shortSHA(pr.Head.SHA))
 		return nil
 	}
 
@@ -166,18 +210,69 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("preparing the run: %w", err)
 	}
-	fmt.Fprintf(out, "run           %s (prepared in %s)\n", run.Dir, time.Since(started).Round(100*time.Millisecond))
-	fmt.Fprintf(out, "context       %s: pr.json, pr.diff, meta.json (merge base %s)\n", run.Context, shortSHA(run.MergeBase))
-	if *keep {
-		fmt.Fprintf(out, "checkout      %s (kept; remove with: git -C %s worktree remove --force %s)\n", run.Checkout, run.LocalDir, run.Checkout)
-	} else {
-		if err := run.Cleanup(ctx); err != nil {
-			return fmt.Errorf("removing the worktree: %w", err)
-		}
-		fmt.Fprintf(out, "checkout      %s (removed)\n", run.Checkout)
+	fmt.Fprintf(info, "run           %s (prepared in %s)\n", run.Dir, time.Since(started).Round(100*time.Millisecond))
+	if !*keep {
+		defer func() {
+			if err := run.Cleanup(context.WithoutCancel(ctx)); err != nil {
+				fmt.Fprintf(os.Stderr, "removing the worktree %s: %v\n", run.Checkout, err)
+			}
+		}()
 	}
-	fmt.Fprintln(out, "next          the reviewer is not built yet")
-	return nil
+	fmt.Fprintln(info, "reviewing")
+	var progress io.Writer
+	if !*quiet {
+		progress = os.Stderr
+	}
+	report, err := oneshot.Review(ctx, oneshot.ReviewInput{
+		Run: run, Repo: name, PR: pr, Target: target, Set: set, Claude: *cl, CLIVersion: cliVersion, Progress: progress,
+	})
+	if err != nil {
+		return fmt.Errorf("the review failed (run %s): %w", run.Dir, err)
+	}
+	if *keep {
+		fmt.Fprintf(info, "checkout      %s (kept; remove with: git -C %s worktree remove --force %s)\n", run.Checkout, run.LocalDir, run.Checkout)
+	}
+	fmt.Fprintln(info)
+	switch *output {
+	case "json":
+		b, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "%s\n", b)
+		return err
+	case "markdown":
+		return reviewer.Markdown(out, report)
+	default:
+		return reviewer.Text(out, report)
+	}
+}
+
+// pickSkills returns the repository's skills limited to those listed in
+// flag (comma-separated), in the repository's order; all of them when flag
+// is empty. A name the repository does not list is an error.
+func pickSkills(repoSkills []string, flag string) ([]string, error) {
+	if strings.TrimSpace(flag) == "" {
+		return repoSkills, nil
+	}
+	want := map[string]bool{}
+	for _, n := range strings.Split(flag, ",") {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			continue
+		}
+		if !slices.Contains(repoSkills, n) {
+			return nil, fmt.Errorf("%q is not one of the repository's skills (%s)", n, strings.Join(repoSkills, ", "))
+		}
+		want[n] = true
+	}
+	var out []string
+	for _, n := range repoSkills {
+		if want[n] {
+			out = append(out, n)
+		}
+	}
+	return out, nil
 }
 
 // parseWithURL parses flags given before or after the one URL argument.

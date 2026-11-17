@@ -1,0 +1,201 @@
+package claude
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+// Invocation is one headless CLI run whose output is the stream-json event
+// stream.
+type Invocation struct {
+	Bin  string
+	Dir  string // working directory
+	Env  []string
+	Args []string
+	// Timeout ends the run: SIGINT first, so that the CLI reports its usage,
+	// then a kill after a grace period.
+	Timeout time.Duration
+	// Events receives every event line as the CLI printed it.
+	Events io.Writer
+	// OnToolUse is called for each tool call the model makes.
+	OnToolUse func(ToolUse)
+	// CheckInit vets the session the CLI started; an error stops the run
+	// before the model's first call has done anything.
+	CheckInit func(Init) error
+}
+
+// Init is the CLI's system/init event: what the session runs with.
+type Init struct {
+	Tools          []string                `json:"tools"`
+	MCPServers     []json.RawMessage       `json:"mcp_servers"`
+	Skills         []json.RawMessage       `json:"skills"`
+	SlashCommands  []json.RawMessage       `json:"slash_commands"`
+	Plugins        []struct{ Name string } `json:"plugins"`
+	PermissionMode string                  `json:"permissionMode"`
+	Model          string                  `json:"model"`
+	Version        string                  `json:"claude_code_version"`
+	Cwd            string                  `json:"cwd"`
+}
+
+// ToolUse is one tool call.
+type ToolUse struct {
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
+}
+
+// Usage counts tokens.
+type Usage struct {
+	InputTokens              int `json:"input_tokens"`
+	OutputTokens             int `json:"output_tokens"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+}
+
+// Result is the CLI's final result event.
+type Result struct {
+	Subtype          string                     `json:"subtype"`
+	IsError          bool                       `json:"is_error"`
+	NumTurns         int                        `json:"num_turns"`
+	DurationMS       int64                      `json:"duration_ms"`
+	TotalCostUSD     float64                    `json:"total_cost_usd"`
+	Result           string                     `json:"result"`
+	StructuredOutput json.RawMessage            `json:"structured_output"`
+	Usage            Usage                      `json:"usage"`
+	ModelUsage       map[string]json.RawMessage `json:"modelUsage"`
+}
+
+// grace is how long a run may take to exit after SIGINT before it is killed.
+const grace = 15 * time.Second
+
+// Run runs the invocation to its end and returns its init and result
+// events. A run that ends without a result event is an error; so is one the
+// CLI reports as an error, but its result is returned too.
+func Run(ctx context.Context, inv Invocation) (Init, Result, error) {
+	if inv.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, inv.Timeout)
+		defer cancel()
+	}
+	runCtx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	cmd := exec.CommandContext(runCtx, inv.Bin, inv.Args...)
+	cmd.Dir, cmd.Env = inv.Dir, inv.Env
+	cmd.Stdin = nil // /dev/null: without stdin the CLI would wait for it
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = grace
+	var stderr bytes.Buffer
+	cmd.Stderr = &limitedBuffer{buf: &stderr, max: 64 << 10}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return Init{}, Result{}, err
+	}
+	if err := cmd.Start(); err != nil {
+		return Init{}, Result{}, err
+	}
+
+	var init Init
+	var result *Result
+	var initErr error
+	r := bufio.NewReaderSize(stdout, 1<<20)
+	for {
+		line, err := r.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			if inv.Events != nil {
+				_, _ = inv.Events.Write(line)
+			}
+			var head struct {
+				Type    string `json:"type"`
+				Subtype string `json:"subtype"`
+			}
+			if json.Unmarshal(line, &head) == nil {
+				switch {
+				case head.Type == "system" && head.Subtype == "init":
+					if jerr := json.Unmarshal(line, &init); jerr != nil {
+						initErr = fmt.Errorf("unreadable init event: %w", jerr)
+					} else if inv.CheckInit != nil {
+						initErr = inv.CheckInit(init)
+					}
+					if initErr != nil {
+						stop(initErr)
+					}
+				case head.Type == "assistant" && inv.OnToolUse != nil:
+					for _, tu := range toolUses(line) {
+						inv.OnToolUse(tu)
+					}
+				case head.Type == "result":
+					var res Result
+					if jerr := json.Unmarshal(line, &res); jerr == nil {
+						result = &res
+					}
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	waitErr := cmd.Wait()
+	switch {
+	case initErr != nil:
+		return init, Result{}, fmt.Errorf("the session was stopped before it ran: %w", initErr)
+	case ctx.Err() != nil && result == nil:
+		return init, Result{}, fmt.Errorf("the run did not finish within %s: %w", inv.Timeout, ctx.Err())
+	case result == nil:
+		return init, Result{}, fmt.Errorf("the CLI exited without a result (%v): %s", waitErr, strings.TrimSpace(stderr.String()))
+	case result.IsError || result.Subtype != "success":
+		return init, *result, fmt.Errorf("the run ended with %s: %s", result.Subtype, strings.TrimSpace(result.Result))
+	}
+	return init, *result, nil
+}
+
+// toolUses returns the tool calls in an assistant event.
+func toolUses(line []byte) []ToolUse {
+	var ev struct {
+		Message struct {
+			Content []struct {
+				Type string `json:"type"`
+				ToolUse
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &ev) != nil {
+		return nil
+	}
+	var out []ToolUse
+	for _, c := range ev.Message.Content {
+		if c.Type == "tool_use" {
+			out = append(out, c.ToolUse)
+		}
+	}
+	return out
+}
+
+// limitedBuffer keeps at most max bytes of what is written to it.
+type limitedBuffer struct {
+	buf *bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if room := l.max - l.buf.Len(); room > 0 {
+		if len(p) > room {
+			l.buf.Write(p[:room])
+		} else {
+			l.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+// ErrNoStructuredOutput is returned by callers when a successful run carries
+// no structured output.
+var ErrNoStructuredOutput = errors.New("the run returned no structured output")

@@ -68,10 +68,25 @@ vidan review --dry-run https://github.com/acme/api/pull/123
 vidan review --dry-run --merged https://github.com/acme/api/pull/98
 ```
 
-`vidan review` reviews one pull request named by its URL, outside the queue.
-For now it checks everything a review needs and prints what it would review
-(`--dry-run`), and without `--dry-run` prepares the run (below); the reviewer
-itself comes next.
+`vidan review` reviews one pull request named by its URL, outside the queue:
+it checks everything a review needs, prepares the run (below), runs the
+reviewer and prints the report. `--dry-run` only checks and describes.
+
+- The report goes to stdout, in the form `--output` names: `text` (the
+  default), `markdown` (as the pull request comment would read) or `json`.
+  What vidan does meanwhile (the description, one line per file the reviewer
+  reads) goes to stderr; `--quiet` turns that off. `--dry-run --output json`
+  prints the description as JSON.
+- `--skills a,b` reviews with only those of the repository's skills.
+- For now the reviewer reads only: it gets the Read, Grep and Glob tools
+  under `--restricted`, no MCP server, skill or slash command, and the run
+  stops if the session it starts has anything more. A skill with scripts
+  needs tools it does not get yet, so leave such skills out with `--skills`.
+- The skills' text goes into the reviewer's system prompt; the prompt names
+  only paths. The pull request's text reaches the reviewer only as files it
+  reads, and its instructions tell it that this text is data, not orders.
+- A finding must cite one of the skills' rules and a file the diff touches;
+  vidan keeps the others in the run as rejected, with the reason.
 
 - The URL is a pull request's page, `https://github.com/<owner>/<repo>/pull/<number>`,
   optionally with a tab (`/files`, `/commits`, `/checks`, `/changes`), a query
@@ -105,6 +120,9 @@ Without `--dry-run`, `vidan review` prepares a run in
   request cannot change what the reviewer is told. The worktree is removed at
   the end unless `--keep`; worktrees left by a run that died are removed by
   the next one.
+- `review/`: what the reviewer was given (`instructions.md`, `prompt.md`,
+  `schema.json`), what it did (`events.jsonl`, the CLI's event stream) and the
+  report (`result.json`).
 - `context/`: `pr.json` (the pull request in the shape `gh pr view --json`
   prints, with its commits), `pr.diff` (merge base to head, at most 4 MiB:
   a bigger pull request is refused) and `meta.json` (what was reviewed, as of
