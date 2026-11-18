@@ -61,6 +61,10 @@ review:
   # skipped automatically. Inside [...] a login with [bot] needs quotes.
   skip_authors:
     - dependabot[bot]
+  # When set, the only authors whose pull requests wait, in any repository:
+  # logins, or @me for you (which needs own_prs: true). ["@me"] reviews only
+  # your own pull requests. Every author waits when unset.
+  # authors: ["@me"]
   # The directory the review skills are read from ("~/" is expanded; a
   # relative path is relative to this file). Required as soon as a
   # repository has a review section. Keep it in its own git repository, and

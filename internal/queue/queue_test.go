@@ -207,6 +207,18 @@ func TestWhetherAPullRequestWaits(t *testing.T) {
 		{"skipped list names someone else", func(j *journal) { j.discovered("alice", at(50)) }, func(r *Rules) {
 			r.SkipAuthors = []string{"carol"}
 		}, "", ""},
+		{"authors list someone else", func(j *journal) { j.discovered("alice", at(50)) }, func(r *Rules) {
+			r.Authors = []string{"carol"}
+		}, NotListed, ""},
+		{"authors list the author", func(j *journal) { j.discovered("Alice", at(50)) }, func(r *Rules) {
+			r.Authors = []string{"carol", "alice"}
+		}, "", ""},
+		{"authors list me, own ones wanted", func(j *journal) { j.discovered("me", at(50)) }, func(r *Rules) {
+			r.OwnPRs, r.Authors = true, []string{"me"}
+		}, "", ""},
+		{"a skipped author stays skipped", func(j *journal) { j.discovered("carol", at(50)) }, func(r *Rules) {
+			r.SkipAuthors, r.Authors = []string{"carol"}, []string{"carol"}
+		}, Skipped, ""},
 		{"idle", func(j *journal) {
 			j.discovered("alice", at(0)).requested("acme/core", at(1)).reviewed(1, "carol", "COMMENTED", at(70))
 		}, func(r *Rules) { r.Window = 24 * time.Hour }, Idle, ""},

@@ -32,6 +32,8 @@ type Rules struct {
 	OwnPRs bool
 	// SkipAuthors are logins whose pull requests never wait.
 	SkipAuthors []string
+	// Authors, when not empty, are the only logins whose pull requests wait.
+	Authors []string
 }
 
 // RepoRules are the review rules of one repository.
@@ -52,6 +54,7 @@ const (
 	Draft      Reason = "draft"
 	OwnPR      Reason = "own pull request"
 	Skipped    Reason = "skipped author"
+	NotListed  Reason = "author not listed"
 	Reviewed   Reason = "reviewed"
 	Idle       Reason = "idle"
 )
@@ -157,6 +160,8 @@ func Build(events []event.Event, rules Rules, me string, now time.Time) (Queue, 
 			e.Reason = OwnPR
 		case slices.ContainsFunc(rules.SkipAuthors, func(login string) bool { return strings.EqualFold(login, p.author) }):
 			e.Reason = Skipped
+		case len(rules.Authors) > 0 && !slices.ContainsFunc(rules.Authors, func(login string) bool { return strings.EqualFold(login, p.author) }):
+			e.Reason = NotListed
 		default:
 			if v := p.verdict(r.UntilReviewedBy); v != nil {
 				e.Reason, e.Verdict = Reviewed, v

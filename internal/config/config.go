@@ -36,6 +36,10 @@ type Review struct {
 	// shows a pull request's author: a bot such as "dependabot[bot]", a
 	// machine user, or a person.
 	SkipAuthors []string `yaml:"skip_authors"`
+	// Authors, when set, are the only authors whose pull requests wait, in
+	// every repository: logins as GitHub shows them, or Me for the token's
+	// user, which needs OwnPRs too. Empty lets every author wait.
+	Authors []string `yaml:"authors"`
 
 	// ReviewCount is how many reviews vidan starts per ReviewInterval: -1
 	// without limit, 0 none. Required when a repository has a review
@@ -370,6 +374,7 @@ func (c Config) validate() error {
 		errs = append(errs, fmt.Errorf("github.track_every %s is below %s", g.TrackEvery, minTrackEvery))
 	}
 	errs = append(errs, validateSkipAuthors(c.Review.SkipAuthors)...)
+	errs = append(errs, validateAuthors(c.Review)...)
 	errs = append(errs, c.validateBudget()...)
 	errs = append(errs, c.validateReviewer()...)
 	if c.Review.Claude != nil {
@@ -566,6 +571,31 @@ func validateSkipAuthors(logins []string) []error {
 			errs = append(errs, fmt.Errorf("%s: %q: write the login without @ (%s)", field, login, login[1:]))
 		case !authorLogin.MatchString(login):
 			errs = append(errs, fmt.Errorf("%s: %q is not a login", field, login))
+		}
+	}
+	return errs
+}
+
+func validateAuthors(r Review) []error {
+	var errs []error
+	seen := make(map[string]bool)
+	for i, login := range r.Authors {
+		field := fmt.Sprintf("review.authors[%d]", i)
+		if seen[strings.ToLower(login)] {
+			errs = append(errs, fmt.Errorf("%s: %q is listed twice", field, login))
+		}
+		seen[strings.ToLower(login)] = true
+		switch {
+		case login == Me:
+			if !r.OwnPRs {
+				errs = append(errs, fmt.Errorf("%s: @me needs review.own_prs: true, or your own pull requests never wait", field))
+			}
+		case strings.HasPrefix(login, "@"):
+			errs = append(errs, fmt.Errorf("%s: %q: write the login without @ (%s)", field, login, login[1:]))
+		case !authorLogin.MatchString(login):
+			errs = append(errs, fmt.Errorf("%s: %q is not a login", field, login))
+		case slices.ContainsFunc(r.SkipAuthors, func(s string) bool { return strings.EqualFold(s, login) }):
+			errs = append(errs, fmt.Errorf("%s: %q is in review.skip_authors too", field, login))
 		}
 	}
 	return errs

@@ -48,6 +48,10 @@ review:
   or people. Nothing is skipped automatically: a new bot waits until you list
   it. In a `[...]` list, quote a login with `[bot]` (`["dependabot[bot]"]`):
   YAML reads the brackets otherwise.
+- `authors`, when set, are the only authors whose pull requests wait, in
+  every repository: logins, or `@me` for you (which needs `own_prs: true`).
+  `authors: ["@me"]` reviews only your own pull requests. Unset, every author
+  waits.
 
 ## Who waits
 
@@ -60,6 +64,7 @@ unless:
 | draft | it is a draft; it waits again once ready for review |
 | own pull request | its author is you and `own_prs` is off |
 | skipped author | its author is in `skip_authors` |
+| author not listed | `authors` is set and does not list its author |
 | reviewed | someone in `until_reviewed_by` approved it or requested changes (see below) |
 | idle | no activity for longer than `window` |
 

@@ -293,6 +293,29 @@ func TestLoadSkipAuthors(t *testing.T) {
 	}
 }
 
+func TestLoadAuthors(t *testing.T) {
+	base := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\nreview:\n"
+	c, err := Load(writeConfig(t, base+"  own_prs: true\n  authors: [\"@me\", alice]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.Review.Authors, ","); got != "@me,alice" {
+		t.Errorf("authors = %s", got)
+	}
+	for body, wantErr := range map[string]string{
+		`  authors: ["@me"]`:                          "@me needs review.own_prs: true",
+		`  authors: ["@bob"]`:                         `write the login without @ (bob)`,
+		`  authors: [bob, Bob]`:                       `"Bob" is listed twice`,
+		`  authors: ["acme/core"]`:                    `"acme/core" is not a login`,
+		"  skip_authors: [carol]\n  authors: [carol]": `"carol" is in review.skip_authors too`,
+	} {
+		_, err := Load(writeConfig(t, base+body+"\n"))
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("%s: Load() = %v, want error containing %q", body, err, wantErr)
+		}
+	}
+}
+
 func TestLoadBudget(t *testing.T) {
 	reviewed := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      review:\n        until_reviewed_by: [\"@me\"]\n        skills: [s]\nreview:\n  skills_dir: skills\n"
 	tracked := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n"

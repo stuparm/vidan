@@ -91,6 +91,12 @@ func queueRules(cfg config.Config, me string) queue.Rules {
 		OwnPRs:      cfg.Review.OwnPRs,
 		SkipAuthors: cfg.Review.SkipAuthors,
 	}
+	for _, login := range cfg.Review.Authors {
+		if login == config.Me {
+			login = me
+		}
+		r.Authors = append(r.Authors, login)
+	}
 	for name, repo := range cfg.GitHub.Repos {
 		if repo.Review == nil {
 			r.Repos[name] = nil
