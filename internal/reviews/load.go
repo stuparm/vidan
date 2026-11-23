@@ -62,7 +62,7 @@ func Load(ctx context.Context, j *journal.Journal, runID string) (reviewer.Repor
 		r.HeadSHA, r.Reviewer = s.HeadSHA, s.Reviewer
 		if v := s.Review; v != nil {
 			r.Title, r.URL, r.Kind, r.MergeBase, r.ReviewAt = v.Title, v.URL, v.Kind, v.MergeBase, v.ReviewAt.UTC()
-			r.Skills, r.SetHash = v.Skills, v.SetHash
+			r.Skills, r.SetHash, r.MinSeverity = v.Skills, v.SetHash, v.MinSeverity
 		}
 		if finished.Valid {
 			var f event.RunFinished

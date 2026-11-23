@@ -70,6 +70,9 @@ type RunReview struct {
 	Skills    []string  `json:"skills"`
 	SetHash   string    `json:"set_hash"`
 	Model     string    `json:"model"` // as configured; RunFinished has the session's
+	// MinSeverity is the least severe finding the run shows: a finding below
+	// it is rejected. Empty in runs from before the threshold, which showed all.
+	MinSeverity string `json:"min_severity,omitempty"`
 }
 
 // RunFinished is the payload of TypeRunFinished. Besides the status, a

@@ -81,7 +81,7 @@ func Events(rec Record) ([]event.Event, error) {
 func ReviewInfo(r reviewer.Report, model string) *event.RunReview {
 	return &event.RunReview{
 		Title: r.Title, URL: r.URL, Kind: r.Kind, MergeBase: r.MergeBase, ReviewAt: r.ReviewAt.UTC(),
-		Skills: r.Skills, SetHash: r.SetHash, Model: model,
+		Skills: r.Skills, SetHash: r.SetHash, Model: model, MinSeverity: r.MinSeverity,
 	}
 }
 

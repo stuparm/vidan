@@ -16,32 +16,35 @@ type Report struct {
 	RunID string `json:"run_id"`
 	// Status is an event.Run* status; ErrorKind and Error say why a run did
 	// not succeed.
-	Status     string       `json:"status"`
-	ErrorKind  string       `json:"error_kind,omitempty"`
-	Error      string       `json:"error,omitempty"`
-	Reviewer   string       `json:"reviewer"` // e.g. "claude", or the daemon's "noop"
-	Repo       string       `json:"repo"`
-	Number     int          `json:"number"`
-	Title      string       `json:"title"`
-	URL        string       `json:"url"`
-	Kind       string       `json:"kind"`
-	HeadSHA    string       `json:"head_sha"`
-	MergeBase  string       `json:"merge_base"`
-	ReviewAt   time.Time    `json:"review_at"`
-	Skills     []string     `json:"skills"`
-	SetHash    string       `json:"set_hash"`
-	Model      string       `json:"model"`
-	CLIVersion string       `json:"cli_version"`
-	StartedAt  time.Time    `json:"started_at"`
-	DurationMS int64        `json:"duration_ms"` // the reviewer's, on vidan's clock
-	Turns      int          `json:"turns"`
-	CostUSD    float64      `json:"cost_usd"`
-	Tokens     event.Tokens `json:"tokens"`
-	Summary    string       `json:"summary"`
-	Findings   []Finding    `json:"findings"`
-	Sections   []Section    `json:"sections"`
-	NotChecked []string     `json:"not_checked"`
-	Rejected   []Rejected   `json:"rejected"`
+	Status    string    `json:"status"`
+	ErrorKind string    `json:"error_kind,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	Reviewer  string    `json:"reviewer"` // e.g. "claude", or the daemon's "noop"
+	Repo      string    `json:"repo"`
+	Number    int       `json:"number"`
+	Title     string    `json:"title"`
+	URL       string    `json:"url"`
+	Kind      string    `json:"kind"`
+	HeadSHA   string    `json:"head_sha"`
+	MergeBase string    `json:"merge_base"`
+	ReviewAt  time.Time `json:"review_at"`
+	Skills    []string  `json:"skills"`
+	SetHash   string    `json:"set_hash"`
+	// MinSeverity is the least severe finding shown; empty in runs from
+	// before the threshold.
+	MinSeverity string       `json:"min_severity,omitempty"`
+	Model       string       `json:"model"`
+	CLIVersion  string       `json:"cli_version"`
+	StartedAt   time.Time    `json:"started_at"`
+	DurationMS  int64        `json:"duration_ms"` // the reviewer's, on vidan's clock
+	Turns       int          `json:"turns"`
+	CostUSD     float64      `json:"cost_usd"`
+	Tokens      event.Tokens `json:"tokens"`
+	Summary     string       `json:"summary"`
+	Findings    []Finding    `json:"findings"`
+	Sections    []Section    `json:"sections"`
+	NotChecked  []string     `json:"not_checked"`
+	Rejected    []Rejected   `json:"rejected"`
 }
 
 // Normalize gives a report one form for "none", so that a report read back
@@ -150,7 +153,11 @@ func Text(w io.Writer, r Report) error {
 	}
 	fmt.Fprintf(&b, "%s\n", strings.Join(what, ", "))
 	if len(r.Skills) > 0 {
-		fmt.Fprintf(&b, "skills %s (set %s)\n", strings.Join(r.Skills, ", "), short(r.SetHash))
+		fmt.Fprintf(&b, "skills %s (set %s)", strings.Join(r.Skills, ", "), short(r.SetHash))
+		if r.MinSeverity != "" {
+			fmt.Fprintf(&b, ", findings %s and worse", oneLine(r.MinSeverity))
+		}
+		b.WriteString("\n")
 	}
 	if r.Model != "" {
 		fmt.Fprintf(&b, "%s, %d turns, %s, $%.2f, run %s\n", oneLine(r.Model), r.Turns, r.Duration(), r.CostUSD, r.RunID)
@@ -184,9 +191,24 @@ func Text(w io.Writer, r Report) error {
 			fmt.Fprintf(&b, "  - %s\n", oneLine(n))
 		}
 	}
-	if len(r.Rejected) > 0 {
-		fmt.Fprintf(&b, "\nRejected by vidan (%d)\n", len(r.Rejected))
-		for _, x := range r.Rejected {
+	// Findings below the threshold are left out on purpose: one line says how
+	// many. The ones vidan could not accept are listed.
+	var left int
+	var invalid []Rejected
+	for _, x := range r.Rejected {
+		if x.Reason == ReasonBelowThreshold {
+			left++
+		} else {
+			invalid = append(invalid, x)
+		}
+	}
+	if left > 0 {
+		fmt.Fprintf(&b, "\n%d finding%s below %s left out (--output json lists them)\n", left,
+			map[bool]string{true: "", false: "s"}[left == 1], oneLine(r.MinSeverity))
+	}
+	if len(invalid) > 0 {
+		fmt.Fprintf(&b, "\nRejected by vidan (%d)\n", len(invalid))
+		for _, x := range invalid {
 			fmt.Fprintf(&b, "  - %s (%s:%s): %s\n", oneLine(x.Finding.Title), oneLine(x.Finding.Path), lines(x.Finding), x.Reason)
 		}
 	}

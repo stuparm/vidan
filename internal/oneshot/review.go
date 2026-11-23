@@ -35,6 +35,9 @@ type ReviewInput struct {
 	Set        skillset.Set
 	Claude     config.Claude
 	CLIVersion string // checked before the run
+	// MinSeverity is the least severe finding the review shows
+	// (review.min_severity); empty shows all.
+	MinSeverity string
 	// StartedAt is the run's start, to the second; now when zero.
 	StartedAt time.Time
 	// Guard is the vidan binary the CLI runs, as `vidan guard`, before
@@ -77,7 +80,7 @@ func newReport(in ReviewInput) reviewer.Report {
 	r := reviewer.Report{
 		RunID: in.Run.ID, Reviewer: reviews.Reviewer, Repo: in.Repo, Number: in.PR.Number, Title: in.PR.Title, URL: in.PR.HTMLURL,
 		Kind: in.Target.Kind, HeadSHA: in.PR.Head.SHA, MergeBase: in.Run.MergeBase, ReviewAt: in.Target.At.UTC(),
-		SetHash: in.Set.Hash, CLIVersion: in.CLIVersion, StartedAt: started.UTC().Truncate(time.Second),
+		SetHash: in.Set.Hash, MinSeverity: in.MinSeverity, CLIVersion: in.CLIVersion, StartedAt: started.UTC().Truncate(time.Second),
 	}
 	for _, s := range in.Set.Skills {
 		r.Skills = append(r.Skills, s.Name)
@@ -153,7 +156,7 @@ func review(ctx context.Context, in ReviewInput, dir string, r *reviewer.Report)
 	})
 	instructions := filepath.Join(dir, "instructions.md")
 	for name, content := range map[string][]byte{
-		"instructions.md": []byte(reviewer.Instructions(in.Set)),
+		"instructions.md": []byte(reviewer.Instructions(in.Set, in.MinSeverity)),
 		"prompt.md":       []byte(prompt),
 		"schema.json":     schema,
 	} {
@@ -267,7 +270,7 @@ func review(ctx context.Context, in ReviewInput, dir string, r *reviewer.Report)
 		return withKind(event.ErrorSchema, fmt.Errorf("the structured output does not match the schema: %w", err))
 	}
 	r.Summary, r.Sections, r.NotChecked = out.Summary, out.Sections, out.NotChecked
-	r.Findings, r.Rejected = reviewer.Check(out, in.Set, reviewer.DiffFiles(diff))
+	r.Findings, r.Rejected = reviewer.Check(out, in.Set, reviewer.DiffFiles(diff), in.MinSeverity)
 	return nil
 }
 

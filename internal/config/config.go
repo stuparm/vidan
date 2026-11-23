@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/guard"
 	"go.yaml.in/yaml/v3"
 )
@@ -52,6 +53,9 @@ type Review struct {
 	// Quiet is how long a pull request must go without a push before vidan
 	// reviews its head.
 	Quiet Span `yaml:"quiet"`
+	// MinSeverity is the least severe finding a review shows (P0 to P3, P3
+	// when unset): a finding below it is kept in the run, never shown.
+	MinSeverity string `yaml:"min_severity"`
 
 	// SkillsDir is the directory the review skills are read from. Required
 	// as soon as a repository has a review section. "~/" is expanded, and a
@@ -292,6 +296,9 @@ func Load(path string) (Config, error) {
 	if c.Review.Quiet == 0 {
 		c.Review.Quiet = defaultQuiet
 	}
+	if c.Review.MinSeverity == "" {
+		c.Review.MinSeverity = event.Severities[len(event.Severities)-1]
+	}
 	if c.Review.SkillsDir != "" {
 		dir, err := resolvePath(c.Review.SkillsDir, filepath.Dir(path))
 		if err != nil {
@@ -375,6 +382,9 @@ func (c Config) validate() error {
 	}
 	errs = append(errs, validateSkipAuthors(c.Review.SkipAuthors)...)
 	errs = append(errs, validateAuthors(c.Review)...)
+	if !slices.Contains(event.Severities, c.Review.MinSeverity) {
+		errs = append(errs, fmt.Errorf("review.min_severity %q is not one of %s", c.Review.MinSeverity, strings.Join(event.Severities, ", ")))
+	}
 	errs = append(errs, c.validateBudget()...)
 	errs = append(errs, c.validateReviewer()...)
 	if c.Review.Claude != nil {

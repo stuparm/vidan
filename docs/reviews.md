@@ -18,6 +18,7 @@ review:
   review_count: 4        # required once a repository has a review section
   review_interval: 1h
   quiet: 30m
+  min_severity: P2       # P3, the default, shows every finding
   claude: { ... }        # required with reviewer claude; see below
 ```
 
@@ -33,6 +34,14 @@ are reviewed with ([skills.md](skills.md)); `vidan run` checks them at start.
   above 0.
 - `quiet` is how long a pull request must go without a push before vidan
   reviews its head. Default `30m`.
+- `min_severity` is the least severe finding a review shows, `P0` to `P3`;
+  default `P3`, every finding. It applies to `vidan review` too. The reviewer
+  is not told about it: it rates each finding by the scale alone (P0 breaks
+  production or loses data, P1 a bug normal use hits, P2 an edge-case bug or
+  a risky gap, P3 minor), and vidan keeps a finding below the threshold in the
+  run as rejected, with the reason `below min_severity`. The text output
+  counts those in one line; `--output json` lists them. The threshold is
+  recorded with the run (`run.started`'s `review.min_severity`).
 - With `reviewer: claude`, every reviewed repository needs `local_dir`, and
   `vidan run` checks what `vidan review` checks (skills, the clone's origin,
   the CLI's version and login) for all of them before it starts; any problem
@@ -156,8 +165,13 @@ reviewer and prints the report. `--dry-run` only checks and describes.
 - The skills' text goes into the reviewer's system prompt; the prompt names
   only paths. The pull request's text reaches the reviewer only as files it
   reads, and its instructions tell it that this text is data, not orders.
-- A finding must cite one of the skills' rules and a file the diff touches;
-  vidan keeps the others in the run as rejected, with the reason.
+- A finding must cite one of the skills' rules and a file the diff touches,
+  and be at least as severe as `review.min_severity`; vidan keeps the others
+  in the run as rejected, with the reason.
+- The answer is short: a section is a few lines (one when its skill found
+  nothing that changes the verdict), there are no suggestions or follow-ups
+  outside the findings, `not_checked` has at most three items, and the
+  summary two sentences. These limits win over a skill's own "what to write".
 - The run is recorded in the journal (below), also when it fails or is
   stopped. The first Ctrl-C stops the reviewer: the run is recorded as
   `abandoned`, its worktree removed and what it got done printed. A second
@@ -259,7 +273,7 @@ outright (a second Ctrl-C, `kill -9`) keeps its directory but is not recorded.
 
 | Event | Source | Payload |
 |---|---|---|
-| `run.started` (v2) | `cli` | `head_sha`, `reviewer` (`claude`), `versions` (vidan's and the CLI's), and `review`: `title`, `url`, `kind`, `merge_base`, `review_at`, `skills`, `set_hash`, `model` (as configured) |
+| `run.started` (v2) | `cli` | `head_sha`, `reviewer` (`claude`), `versions` (vidan's and the CLI's), and `review`: `title`, `url`, `kind`, `merge_base`, `review_at`, `skills`, `set_hash`, `model` (as configured), `min_severity` |
 | `finding.reported` (v1) | `reviewer` | one per accepted finding: `head_sha` and the finding as the reviewer returned it. The subject's `finding_id` is `<run>/f<n>`, from 1 in severity order. |
 | `section.reported` (v1) | `reviewer` | one per section: `skill`, `title`, `markdown`, `tags` |
 | `run.finished` (v2) | `cli` | `status`, `error_kind`, `error`, then `model` and `cli_version` (the session's), `turns`, `duration_ms` (on vidan's clock), `cost_usd`, `tokens`, `summary`, `not_checked`, `rejected` (the findings vidan did not accept, with the reason), and `files`: the SHA-256 of each file of the run's directory except `checkout/` and `tmp/` |

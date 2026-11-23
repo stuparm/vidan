@@ -51,6 +51,10 @@ review:
   # How long a pull request must go without a push before vidan reviews it.
   # 30m when unset.
   quiet: 30m
+  # The least severe finding a review shows: P0 breaks production or loses
+  # data, P1 a bug normal use hits, P2 an edge-case bug or a risky gap, P3
+  # minor. Findings below it are kept in the run, not shown. P3 when unset.
+  min_severity: P2
   # How long a pull request may be idle (no push, ready for review or review
   # request) and still wait: days (14d) or a duration (36h). 14d when unset.
   window: 14d

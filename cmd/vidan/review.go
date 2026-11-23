@@ -168,6 +168,7 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	fmt.Fprintf(info, "size          %d commits, %d files, +%d -%d\n", pr.Commits, pr.ChangedFiles, pr.Additions, pr.Deletions)
 	fmt.Fprintf(info, "review as of  %s\n", at)
 	fmt.Fprintf(info, "skills        %s\n", setLine)
+	fmt.Fprintf(info, "findings      %s and worse (review.min_severity)\n", cfg.Review.MinSeverity)
 	fmt.Fprintf(info, "local clone   %s\n", localLine)
 	fmt.Fprintf(info, "claude        %s\n", claudeLine)
 	if *dryRun && *output == "json" {
@@ -176,6 +177,7 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 			"kind": target.Kind, "head_sha": pr.Head.SHA, "base_ref": pr.Base.Ref, "base_sha": pr.Base.SHA,
 			"review_at": target.At, "review_at_from": target.AtFrom, "old": target.Old, "skills": names,
 			"local_dir": r.LocalDir, "cli_version": cliVersion, "model": cl.Model, "problems": problems,
+			"min_severity": cfg.Review.MinSeverity,
 		}
 		if set.Hash != "" {
 			desc["set_hash"] = set.Hash
@@ -245,7 +247,7 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	}
 	report, reviewErr := oneshot.Review(ctx, oneshot.ReviewInput{
 		Run: run, Repo: name, PR: pr, Target: target, Set: set, Claude: *cl, CLIVersion: cliVersion, Progress: progress,
-		Guard: guardBin,
+		Guard: guardBin, MinSeverity: cfg.Review.MinSeverity,
 	})
 
 	// Record, bring the review tables up to date, remove the worktree, then

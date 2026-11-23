@@ -100,7 +100,7 @@ func TestCheck(t *testing.T) {
 		{Rule: "product/PS1", Severity: "P0", Path: "new.go", LineStart: 3, LineEnd: 2, Title: "bad range"},
 		{Rule: "product/PS1", Severity: "P0", Path: "new.go", LineStart: 1, LineEnd: 1, Title: "kept first"},
 	}}
-	kept, rejected := Check(out, testSet(t), DiffFiles([]byte(diff)))
+	kept, rejected := Check(out, testSet(t), DiffFiles([]byte(diff)), "")
 	if len(kept) != 2 || kept[0].Title != "kept first" || kept[1].Title != "kept second" {
 		t.Errorf("kept = %+v", kept)
 	}
@@ -111,6 +111,38 @@ func TestCheck(t *testing.T) {
 	for _, want := range []string{"rule the skills do not have", "file the diff does not touch", "bad line range"} {
 		if !strings.Contains(reasons, want) {
 			t.Errorf("rejected reasons %q lack %q", reasons, want)
+		}
+	}
+}
+
+func TestCheckMinSeverity(t *testing.T) {
+	out := Output{Findings: []Finding{
+		{Rule: "general/G1", Severity: "P2", Path: "a.go", LineStart: 1, LineEnd: 1, Title: "at the threshold"},
+		{Rule: "general/G1", Severity: "P3", Path: "a.go", LineStart: 1, LineEnd: 1, Title: "below it"},
+		{Rule: "general/G9", Severity: "P3", Path: "a.go", LineStart: 1, LineEnd: 1, Title: "invalid and below"},
+	}}
+	kept, rejected := Check(out, testSet(t), DiffFiles([]byte(diff)), "P2")
+	if len(kept) != 1 || kept[0].Title != "at the threshold" {
+		t.Errorf("kept = %+v", kept)
+	}
+	got := map[string]string{}
+	for _, r := range rejected {
+		got[r.Finding.Title] = r.Reason
+	}
+	// An invalid finding keeps its own reason, whatever its severity.
+	if got["below it"] != ReasonBelowThreshold || !strings.Contains(got["invalid and below"], "rule the skills do not have") {
+		t.Errorf("rejected = %v", got)
+	}
+	if kept, _ := Check(out, testSet(t), DiffFiles([]byte(diff)), "P3"); len(kept) != 2 {
+		t.Errorf("with P3, kept = %+v", kept)
+	}
+}
+
+func TestInstructionsMinSeverity(t *testing.T) {
+	for min, want := range map[string]string{"P2": "only when it is P2 or worse", "": "only when it is P3 or worse"} {
+		text := Instructions(testSet(t), min)
+		if !strings.Contains(text, want) || strings.Contains(text, "{min}") {
+			t.Errorf("Instructions(%q) lacks %q", min, want)
 		}
 	}
 }
@@ -132,6 +164,9 @@ func TestRender(t *testing.T) {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("text lacks %q:\n%s", want, text.String())
 		}
+	}
+	if strings.Contains(text.String(), "left out") {
+		t.Errorf("text mentions left-out findings with none: %s", text.String())
 	}
 	if strings.ContainsAny(text.String(), "\x1b\u202e") {
 		t.Errorf("text kept control characters: %q", text.String())
@@ -168,5 +203,34 @@ func TestPromptHasNoPRText(t *testing.T) {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, p)
 		}
+	}
+}
+
+func TestRenderMinSeverity(t *testing.T) {
+	below := Finding{Rule: "general/G3", Severity: "P3", Path: "a.go", LineStart: 1, LineEnd: 1, Title: "a nit"}
+	invalid := Finding{Rule: "general/G9", Severity: "P1", Path: "a.go", LineStart: 1, LineEnd: 1, Title: "unknown rule"}
+	r := Report{
+		Repo: "acme/api", Number: 7, HeadSHA: strings.Repeat("a", 40), Skills: []string{"general"}, SetHash: "abcdef1234567",
+		MinSeverity: "P2", Status: event.RunSucceeded, Summary: "Fine.",
+		Rejected: []Rejected{{Finding: below, Reason: ReasonBelowThreshold}, {Finding: below, Reason: ReasonBelowThreshold},
+			{Finding: invalid, Reason: "cites a rule the skills do not have"}},
+	}
+	var text, md bytes.Buffer
+	if err := Text(&text, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"findings P2 and worse", "2 findings below P2 left out", "Rejected by vidan (1)", "unknown rule"} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("text lacks %q:\n%s", want, text.String())
+		}
+	}
+	if strings.Contains(text.String(), "a nit") {
+		t.Errorf("text lists a finding below the threshold:\n%s", text.String())
+	}
+	if err := Markdown(&md, r); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(md.String(), "a nit") || strings.Contains(md.String(), "unknown rule") {
+		t.Errorf("markdown shows rejected findings:\n%s", md.String())
 	}
 }

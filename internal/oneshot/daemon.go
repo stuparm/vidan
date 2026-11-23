@@ -88,7 +88,7 @@ func (d *Daemon) Prepare(ctx context.Context, job scheduler.Job) scheduler.Prepa
 		return notNow(fmt.Errorf("preparing the run: %w", err))
 	}
 	in := ReviewInput{Run: run, Repo: job.Repo, PR: pr, Target: target, Set: set, Claude: cl, CLIVersion: cli.Version,
-		StartedAt: job.StartedAt, Guard: d.Guard}
+		MinSeverity: d.Config.Review.MinSeverity, StartedAt: job.StartedAt, Guard: d.Guard}
 	return scheduler.Prepared{
 		Status: scheduler.CanRun, RunID: run.ID, Review: reviews.ReviewInfo(newReport(in), cl.Model),
 		Versions: map[string]string{"claude": cli.Version}, Session: &session{run: run, in: in},

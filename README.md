@@ -42,7 +42,8 @@ request.
 
 - 🧠 **Your reviewer, not a generic one.** What a review checks lives in skills: markdown files in the
   open [Agent Skills](https://agentskills.io) format, per repository. A finding that cites no rule of
-  yours, or no file of the diff, is rejected and kept on record with the reason.
+  yours, or no file of the diff, is rejected and kept on record with the reason, and so is one below
+  your `min_severity`: a review holds what is worth fixing, not nits.
 - 🔎 **Context beyond the diff.** Skills ship scripts (the history behind the changed lines, the
   references a change touches) and ask for read-only MCP tools (your tickets, your metrics). You
   allow each tool by name, and every argument it may get, with a pattern it must match.

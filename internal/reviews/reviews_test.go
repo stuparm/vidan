@@ -33,7 +33,7 @@ func succeeded(runID string) reviewer.Report {
 		RunID: runID, Status: event.RunSucceeded, Reviewer: Reviewer, Repo: "Acme/API", Number: 7, Title: "fix: things",
 		URL: "https://github.com/Acme/API/pull/7", Kind: "merged", HeadSHA: strings.Repeat("a", 40),
 		MergeBase: strings.Repeat("b", 40), ReviewAt: t0.Add(-time.Hour), Skills: []string{"general", "radius"},
-		SetHash: "abc123", Model: "claude-opus", CLIVersion: "2.1.323", StartedAt: t0, DurationMS: 44_123,
+		SetHash: "abc123", MinSeverity: "P2", Model: "claude-opus", CLIVersion: "2.1.323", StartedAt: t0, DurationMS: 44_123,
 		Turns: 11, CostUSD: 0.79, Tokens: event.Tokens{Input: 10, Output: 4124, CacheRead: 441699, CacheWrite: 77744},
 		Summary: "It changes things.",
 		Findings: []reviewer.Finding{

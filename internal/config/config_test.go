@@ -293,6 +293,25 @@ func TestLoadSkipAuthors(t *testing.T) {
 	}
 }
 
+func TestLoadMinSeverity(t *testing.T) {
+	base := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\nreview:\n"
+	c, err := Load(writeConfig(t, base+"  window: 14d\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Review.MinSeverity != "P3" {
+		t.Errorf("default min_severity = %q, want P3", c.Review.MinSeverity)
+	}
+	if c, err := Load(writeConfig(t, base+"  min_severity: P2\n")); err != nil || c.Review.MinSeverity != "P2" {
+		t.Errorf("min_severity P2: %v, %q", err, c.Review.MinSeverity)
+	}
+	for _, v := range []string{"P4", "p2", "high"} {
+		if _, err := Load(writeConfig(t, base+"  min_severity: "+v+"\n")); err == nil || !strings.Contains(err.Error(), "review.min_severity") {
+			t.Errorf("min_severity %s: Load() = %v, want an error", v, err)
+		}
+	}
+}
+
 func TestLoadAuthors(t *testing.T) {
 	base := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\nreview:\n"
 	c, err := Load(writeConfig(t, base+"  own_prs: true\n  authors: [\"@me\", alice]\n"))

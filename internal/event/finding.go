@@ -23,6 +23,11 @@ func FindingID(runID string, n int) string { return fmt.Sprintf("%s/f%d", runID,
 // large, and only readers of reviews need them.
 var ReportTypes = []Type{TypeFindingReported, TypeSectionReported}
 
+// Severities are a finding's severities, most severe first: P0 breaks
+// production or loses data, P1 is a real bug that normal use hits, P2 a bug
+// in an edge case or a risky gap, P3 minor.
+var Severities = []string{"P0", "P1", "P2", "P3"}
+
 // Evidence backs a finding: what was read or measured, and where.
 type Evidence struct {
 	Source string `json:"source"` // e.g. "pkg/core/x.go:12-20" or "metrics, 7 d to T"
