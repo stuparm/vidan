@@ -1,6 +1,7 @@
 // Package github is a small typed client for the parts of the GitHub REST API
-// that vidan reads. Its types mirror GitHub's JSON; it knows nothing about
-// vidan's events.
+// that vidan reads, and the one thing it writes: a pull request comment with
+// a review (CreateIssueComment). Its types mirror GitHub's JSON; it knows
+// nothing about vidan's events.
 package github
 
 import (
@@ -146,7 +147,11 @@ type Branch struct {
 
 // Repository identifies a repository.
 type Repository struct {
+	ID       int64  `json:"id"`
 	FullName string `json:"full_name"` // "owner/name"
+	// Private is false for a public repository, and also when GitHub left
+	// it out: whoever needs it private must treat false as public.
+	Private bool `json:"private"`
 }
 
 // PullRequest fetches pull request number in repo ("owner/name").
@@ -167,8 +172,9 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, out an
 	return nil
 }
 
-// do sends a request and returns the body of a 200 response. Any other status
-// becomes a RateLimitError or an APIError.
+// do sends a request and returns the body of a 200 response, or of a 201 to a
+// POST (a created comment). Any other status becomes a RateLimitError or an
+// APIError.
 func (c *Client) do(ctx context.Context, method, path string, params url.Values, reqBody []byte) ([]byte, error) {
 	target := c.baseURL + path
 	if len(params) > 0 {
@@ -201,7 +207,8 @@ func (c *Client) do(ctx context.Context, method, path string, params url.Values,
 	if err != nil {
 		return nil, fmt.Errorf("github: %s %s: read body: %w", method, path, err)
 	}
-	if resp.StatusCode != http.StatusOK {
+	created := method == http.MethodPost && resp.StatusCode == http.StatusCreated
+	if resp.StatusCode != http.StatusOK && !created {
 		return nil, fmt.Errorf("github: %s %s: %w", method, path, responseError(resp, body, c.clock.now()))
 	}
 	return body, nil

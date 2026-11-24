@@ -125,3 +125,50 @@ func scanJSON(rows *sql.Rows, fn func([]byte) error) error {
 	}
 	return rows.Err()
 }
+
+// LatestOfHead returns the ID of the newest run of a pull request's head
+// that succeeded, by a reviewer that reviews (not the daemon's noop). The
+// repository matches without regard to case. Call Sync first.
+func LatestOfHead(ctx context.Context, j *journal.Journal, repo string, pr int, head string) (string, error) {
+	var id string
+	err := j.View(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT run_id FROM reviews
+			WHERE repo = ? AND pr = ? AND head_sha = ? AND reviewer <> 'noop' AND status = 'succeeded'
+			ORDER BY seq DESC LIMIT 1`, repo, pr, head).Scan(&id)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w of %s#%d at head %.10s that succeeded", ErrNotFound, repo, pr, head)
+	}
+	return id, err
+}
+
+// EngineRun is a run of the daemon, by its run.started seq.
+type EngineRun struct {
+	RunID string
+	Seq   int64
+}
+
+// SucceededEngineRuns returns the daemon's succeeded runs of repo by
+// reviewer, whose run.started seq is greater than after, in seq order. The
+// repository matches without regard to case. Call Sync first.
+func SucceededEngineRuns(ctx context.Context, j *journal.Journal, repo, reviewer string, after int64) ([]EngineRun, error) {
+	var out []EngineRun
+	err := j.View(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT run_id, seq FROM reviews
+			WHERE repo = ? AND source = 'engine' AND reviewer = ? AND status = 'succeeded' AND seq > ?
+			ORDER BY seq`, repo, reviewer, after)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r EngineRun
+			if err := rows.Scan(&r.RunID, &r.Seq); err != nil {
+				return err
+			}
+			out = append(out, r)
+		}
+		return rows.Err()
+	})
+	return out, err
+}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stuparm/vidan/internal/comment"
 	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/guard"
 	"go.yaml.in/yaml/v3"
@@ -56,6 +57,11 @@ type Review struct {
 	// MinSeverity is the least severe finding a review shows (P0 to P3, P3
 	// when unset): a finding below it is kept in the run, never shown.
 	MinSeverity string `yaml:"min_severity"`
+	// CommentHeader is the first line of a review posted as a pull request
+	// comment, a template: only letters, digits, spaces, parentheses,
+	// hyphens and {head} (comment.ValidateHeader). comment.DefaultHeader
+	// when unset.
+	CommentHeader string `yaml:"comment_header"`
 
 	// SkillsDir is the directory the review skills are read from. Required
 	// as soon as a repository has a review section. "~/" is expanded, and a
@@ -158,6 +164,22 @@ type RepoReview struct {
 	// with, in the order the reviewer reads them. Required: there is no
 	// default set.
 	Skills []string `yaml:"skills"`
+	// Post makes the daemon post every review it runs of the repository as
+	// a comment on its pull request, as vidan reviews post does: only on a
+	// private repository, a pull request from the repository itself, and one
+	// whose author is the token's user. Needs review.reviewer claude.
+	Post bool `yaml:"post"`
+}
+
+// Posting returns the repositories whose reviews the daemon posts, sorted.
+func (g GitHub) Posting() []string {
+	var out []string
+	for _, name := range g.RepoNames() {
+		if r := g.Repos[name]; r.Review != nil && r.Review.Post {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // Me stands for the token's user in UntilReviewedBy.
@@ -299,6 +321,9 @@ func Load(path string) (Config, error) {
 	if c.Review.MinSeverity == "" {
 		c.Review.MinSeverity = event.Severities[len(event.Severities)-1]
 	}
+	if c.Review.CommentHeader == "" {
+		c.Review.CommentHeader = comment.DefaultHeader
+	}
 	if c.Review.SkillsDir != "" {
 		dir, err := resolvePath(c.Review.SkillsDir, filepath.Dir(path))
 		if err != nil {
@@ -382,6 +407,9 @@ func (c Config) validate() error {
 	}
 	errs = append(errs, validateSkipAuthors(c.Review.SkipAuthors)...)
 	errs = append(errs, validateAuthors(c.Review)...)
+	if err := comment.ValidateHeader(c.Review.CommentHeader); err != nil {
+		errs = append(errs, fmt.Errorf("review.comment_header %q %w", c.Review.CommentHeader, err))
+	}
 	if !slices.Contains(event.Severities, c.Review.MinSeverity) {
 		errs = append(errs, fmt.Errorf("review.min_severity %q is not one of %s", c.Review.MinSeverity, strings.Join(event.Severities, ", ")))
 	}
@@ -545,7 +573,11 @@ func (c Config) validateReviewer() []error {
 	r := c.Review
 	switch r.Reviewer {
 	case "", ReviewerNoop:
-		return nil
+		var errs []error
+		for _, name := range c.GitHub.Posting() {
+			errs = append(errs, fmt.Errorf("github.repos[%s].review.post needs review.reviewer claude: only a claude review is posted", name))
+		}
+		return errs
 	case ReviewerClaude:
 	default:
 		return []error{fmt.Errorf("review.reviewer %q: use %s or %s", r.Reviewer, ReviewerNoop, ReviewerClaude)}

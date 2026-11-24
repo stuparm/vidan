@@ -28,11 +28,11 @@ var version = "dev"
 const usage = `usage: vidan <command> [flags]
 
 commands:
-  run       watch GitHub and record what happens (vidan run -h for flags)
+  run       watch GitHub, review what waits, and post reviews where review.post is set (vidan run -h)
   queue     print the pull requests that wait for a review (vidan queue -h for flags)
   skills    print the skills each repository is reviewed with (vidan skills -h for flags)
   review    review one pull request by its URL (vidan review -h for flags)
-  reviews   show a recorded review (vidan reviews show -h for flags)
+  reviews   show a recorded review, or post it on its pull request (vidan reviews -h)
   events    print events from the journal (vidan events -h for flags)
   version   print the version
 `

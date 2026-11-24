@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/stuparm/vidan/internal/checkout"
+	"github.com/stuparm/vidan/internal/comment"
 	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/github"
 	"github.com/stuparm/vidan/internal/journal"
@@ -264,7 +265,7 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 		removeWorktree()
 	}
 	fmt.Fprintln(info)
-	printErr := printReport(out, *output, report)
+	printErr := printReport(out, *output, report, cfg.Review.CommentHeader)
 	switch {
 	case reviewErr != nil:
 		return fmt.Errorf("the review did not succeed (%s, run %s): %w", report.Status, run.Dir, reviewErr)
@@ -275,7 +276,9 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 }
 
 // printReport writes the report in the form --output names.
-func printReport(out io.Writer, output string, report reviewer.Report) error {
+// printReport prints the report: markdown is the pull request comment, as
+// vidan reviews post would post it, with header as its first line.
+func printReport(out io.Writer, output string, report reviewer.Report, header string) error {
 	switch output {
 	case "json":
 		b, err := json.MarshalIndent(report, "", "  ")
@@ -285,7 +288,12 @@ func printReport(out io.Writer, output string, report reviewer.Report) error {
 		_, err = fmt.Fprintf(out, "%s\n", b)
 		return err
 	case "markdown":
-		return reviewer.Markdown(out, report)
+		body, _, err := comment.Body(report, header)
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(out, body)
+		return err
 	default:
 		return reviewer.Text(out, report)
 	}

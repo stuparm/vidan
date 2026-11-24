@@ -39,8 +39,17 @@ guarantees, and breaking any of them is a vulnerability:
 - **Nothing reaches the scripts but what you gave them.** Their environment is a short list (see
   [docs/reviews.md](docs/reviews.md#tools)); your shell configuration, tokens and other variables stay
   out.
-- **vidan never writes to GitHub,** and never touches your clone's branches, index, working tree or
+- **vidan writes one thing to GitHub, and only when asked:** the recorded review, as a comment on its
+  pull request, when you run `vidan reviews post`, or, for a repository you set to `review.post`, when
+  the daemon has reviewed it. The daemon posts only on a private repository, on a pull request from
+  the repository itself whose author is the token's account, and never twice for a head. A comment
+  posted anywhere else breaks this. vidan never touches your clone's branches, index, working tree or
   hooks.
+- **A posted comment cannot act for you.** The reviewer's text in it is made inert before it is
+  posted: it pings no one (no `@` mention, team or bot, also through an HTML entity), shows no image,
+  holds no raw HTML, link or autolink of its own, writes no reference into another repository, and no
+  line starts like a slash command. The comment is the recorded review and nothing else: its
+  SHA-256 is recorded with the run. A comment that breaks any of this is a vulnerability.
 - **Secrets stay put.** The GitHub token and your CLI login never appear in the journal, the run's
   files or the logs.
 - **Spending is bounded.** A review never runs past `max_budget_usd` or `timeout`, and the daemon never
@@ -52,7 +61,9 @@ guarantees, and breaking any of them is a vulnerability:
   the reviewer believes. Review skills like code.
 - **The quality of a review.** A pull request that only steers what the report says (a missed bug,
   a wrong finding) is a limitation, not a vulnerability, while vidan approves nothing. Please open
-  an issue for it.
+  an issue for it. Know that a posted comment publishes what the reviewer read (a ticket, a number
+  from your metrics) to everyone who can read the pull request, and that with `review.post` nobody
+  reads the review before it is published.
 - **Bugs in the Claude Code CLI itself.** Report those to Anthropic. If vidan could defend against
   one, tell us too.
 - **An attacker who already controls your machine, your configuration or your skills directory.**

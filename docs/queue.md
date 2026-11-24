@@ -19,6 +19,7 @@ github:
       review:
         until_reviewed_by: ["@me", acme/core]
         skills: [review-general]   # required: see skills.md
+        post: false                # true: the daemon posts its reviews, see reviews.md
     acme/web:
       discover:
         - "is:pr is:open user-review-requested:@me"

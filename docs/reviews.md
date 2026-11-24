@@ -306,3 +306,83 @@ recorded since; when a new vidan derives them differently, it deletes their
 rows and derives them again from the whole journal, in one transaction. The
 events are never touched. A database whose tables a newer vidan built is
 refused.
+
+## A comment on the pull request: `vidan reviews post`
+
+```
+vidan reviews post --dry-run https://github.com/acme/api/pull/123
+vidan reviews post https://github.com/acme/api/pull/123
+```
+
+posts a recorded review as a new comment on its pull request, under the
+account of vidan's GitHub token. It is the one thing vidan writes to GitHub:
+when asked, or by the daemon for a repository with `review.post` (below).
+
+- A URL posts the newest review of the pull request's current head that
+  succeeded; a run ID posts that run. A run that did not succeed, or the
+  daemon's `noop` run, is never posted.
+- `--dry-run` reads the pull request and its comments, says what it would do,
+  and prints the comment; it posts and records nothing. `vidan reviews show
+  --output markdown` prints the same comment.
+- A head gets one comment. Before posting, vidan looks for a comment of the
+  token's own account whose last line is the marker of that head
+  (`<!-- automated-review run=<run> head=<sha> -->`, hidden when rendered);
+  when there is one, it posts nothing. `--force` posts another, and also
+  posts a review of a head the pull request has moved past. A closed or
+  merged pull request is refused.
+- A lock in the state directory keeps two vidans on one machine from posting
+  at once; two machines posting for one account are not covered.
+- The comment's first line is `review.comment_header`, a template with
+  `{head}` (the head's first 10 characters): only letters, digits, spaces,
+  parentheses and hyphens, so it can carry no link or mention. Default
+  `vidan review (automated) of {head}`. Then the summary, the findings (with
+  links to their lines at the head), the sections, what was not checked, and
+  how many findings were left out below `min_severity`. A comment is at most
+  65,000 bytes; a longer one is cut at a line, and says so.
+- The reviewer's text is made inert first: every `@` (also as an HTML
+  entity), `<`, `![`, scheme (`https:`), `www.`, reference into another
+  repository (`owner/repo#12`) and line-leading `/` gets an invisible word
+  joiner, and its own links keep their text only. So the comment pings no
+  one, shows no image or HTML, links nowhere of its own and runs no slash
+  command.
+- A posted comment is recorded as `comment.posted` (v1, source `cli`, or
+  `engine` when the daemon posted it; actor the token's account): `head_sha`, `comment_id`, `url`, `posted_at`,
+  `body_sha256`, and `truncated`, `forced`, `backfilled`. A comment found on
+  GitHub with no event for it (a crash, a request that timed out after GitHub
+  took it) is recorded then, with `backfilled`. `vidan reviews show` prints
+  the comments of a run.
+
+### The daemon posts: `review.post`
+
+```yaml
+github:
+  repos:
+    acme/api:
+      review:
+        until_reviewed_by: ["@me"]
+        skills: [review-general]
+        post: true
+```
+
+With `post: true` (it needs `review.reviewer: claude`), `vidan run` posts every
+review it runs of that repository, as `vidan reviews post` would, after the
+tick that ran it. Nobody reads the review before it is published.
+
+- Only reviews the daemon ran from the moment the repository started posting:
+  a one-shot `vidan review` is never posted by the daemon, nor a review from
+  before `post` was turned on. Each repository's place is a journal cursor
+  (`post:<owner/name>`); turning `post` off and on again skips the reviews in
+  between. A review whose post a stop or crash cut off is posted after the
+  restart.
+- It posts only on a private repository, a pull request from the repository
+  itself (not a fork), and a pull request whose author is the token's
+  account. Anything else is left for `vidan reviews post`, by hand.
+- A head whose comment is recorded in the journal is never posted again, even
+  if the comment was deleted on GitHub. A head the pull request moved past, or
+  a closed or merged pull request, is not posted; the daemon never forces.
+- A post that fails is tried again with the next pass, up to 5 times; a
+  permanent refusal (403, 404, 410, 422) is not retried, and a rate limit
+  waits. The daemon never waits for the posting lock: while `vidan reviews
+  post` holds it, the pass is skipped.
+- The log says `review posted` with the comment's URL, or `review not posted`
+  with the reason.

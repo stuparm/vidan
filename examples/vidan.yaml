@@ -23,6 +23,11 @@ github:
         # reviewer reads them: directories in review.skills_dir (see
         # docs/skills.md). Required.
         skills: [review-general]
+        # Post every review the daemon runs of this repository as a comment
+        # on its pull request (needs review.reviewer claude): only on a
+        # private repository, and only on pull requests from the repository
+        # itself by the token's account. See docs/reviews.md. false when unset.
+        # post: true
       # A local clone of the repository: `vidan review` checks a pull request
       # out as a worktree of it (outside the clone, removed afterwards). Its
       # origin must be this repository. Needed only by vidan review.
@@ -55,6 +60,11 @@ review:
   # data, P1 a bug normal use hits, P2 an edge-case bug or a risky gap, P3
   # minor. Findings below it are kept in the run, not shown. P3 when unset.
   min_severity: P2
+  # The first line of a review posted as a pull request comment (vidan
+  # reviews post, or the daemon with a repository's review.post): only
+  # letters, digits, spaces, parentheses, hyphens and {head}, the head's
+  # first 10 characters.
+  comment_header: "vidan review (automated) of {head}"
   # How long a pull request may be idle (no push, ready for review or review
   # request) and still wait: days (14d) or a duration (36h). 14d when unset.
   window: 14d

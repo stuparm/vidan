@@ -18,6 +18,7 @@ import (
 	"github.com/stuparm/vidan/internal/journal"
 	"github.com/stuparm/vidan/internal/oneshot"
 	"github.com/stuparm/vidan/internal/poller"
+	"github.com/stuparm/vidan/internal/post"
 	"github.com/stuparm/vidan/internal/scheduler"
 )
 
@@ -25,7 +26,8 @@ import (
 // (search) and tracking (GraphQL) run on their own schedules and spend
 // separate rate-limit budgets, so a rate limit delays only its own activity.
 // Reviews run within the tick that follows a tracking pass, one at a time,
-// and the passes wait for them.
+// and the passes wait for them. After each tick, the reviews it ran of a
+// repository with review.post are posted as comments (package post).
 //
 // The first signal stops a review in progress (it is recorded as abandoned
 // and its worktree removed) and then vidan; a second one kills it at once.
@@ -105,9 +107,32 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		}
 	}
 
+	// me is the token's account, read by recordViewer below.
+	var me string
+
+	// Posting: each repository's cursor is set before any review runs.
+	var poster *post.Daemon
+	if err := post.StartCursors(ctx, j, cfg.GitHub.RepoNames(), cfg.GitHub.Posting()); err != nil {
+		return err
+	}
+	if posting := cfg.GitHub.Posting(); len(posting) > 0 {
+		poster = &post.Daemon{GitHub: gh, Journal: j, Repos: posting, Reviewer: config.ReviewerClaude,
+			Header: cfg.Review.CommentHeader, StateDir: stateDir, Log: log}
+		log.Info("reviews are posted as comments", "repos", strings.Join(posting, ","))
+	}
+	// postPass posts the reviews due; it runs after every tick, also after
+	// a halt and when tracking failed, since it reads each pull request itself.
+	postPass := func() {
+		if poster == nil || ctx.Err() != nil {
+			return
+		}
+		if err := poster.Pass(ctx, me); err != nil && ctx.Err() == nil {
+			log.Error("posting pass failed", "err", err)
+		}
+	}
+
 	// The account the token belongs to is kept in the journal, so that the
 	// review queue knows who "@me" is. Until it is read, discovery retries.
-	var me string
 	recordViewer := func() error {
 		if me != "" {
 			return nil
@@ -211,6 +236,7 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		if err := tick(trackErr); err != nil {
 			errs = append(errs, fmt.Errorf("review tick: %w", err))
 		}
+		postPass()
 		return errors.Join(errs...)
 	}
 
@@ -254,6 +280,7 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 				}
 				log.Error("review tick failed", "err", tickErr)
 			}
+			postPass()
 		}
 
 		next := nextDiscover

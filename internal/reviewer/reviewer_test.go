@@ -156,7 +156,7 @@ func TestRender(t *testing.T) {
 			Evidence: []Evidence{{Source: "a.go:4", Detail: "nil deref"}}}},
 		Sections: []Section{{Skill: "general", Title: "Blast radius", Markdown: "| a | b |"}},
 	}
-	var text, md bytes.Buffer
+	var text bytes.Buffer
 	if err := Text(&text, r); err != nil {
 		t.Fatal(err)
 	}
@@ -171,28 +171,18 @@ func TestRender(t *testing.T) {
 	if strings.ContainsAny(text.String(), "\x1b\u202e") {
 		t.Errorf("text kept control characters: %q", text.String())
 	}
-	if err := Markdown(&md, r); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(md.String(), "[`a.go:3-5`](https://github.com/acme/api/blob/"+strings.Repeat("a", 40)+"/a.go#L3-L5)") || !strings.Contains(md.String(), "### Blast radius") {
-		t.Errorf("markdown:\n%s", md.String())
-	}
-	if strings.Contains(text.String(), "status") || strings.Contains(md.String(), "status") {
-		t.Errorf("a run that succeeded shows its status:\n%s\n%s", text.String(), md.String())
+	if strings.Contains(text.String(), "status") {
+		t.Errorf("a run that succeeded shows its status:\n%s", text.String())
 	}
 
 	r.Status, r.ErrorKind, r.Error = event.RunAbandoned, event.ErrorStopped, "stopped\u202e from the terminal"
 	text.Reset()
-	md.Reset()
 	if err := Text(&text, r); err != nil {
 		t.Fatal(err)
 	}
-	if err := Markdown(&md, r); err != nil {
-		t.Fatal(err)
-	}
 	const status = "status abandoned (stopped): stopped from the terminal"
-	if !strings.Contains(text.String(), status) || !strings.HasPrefix(md.String(), "**"+status+"**") {
-		t.Errorf("the status of a stopped run is missing:\n%s\n%s", text.String(), md.String())
+	if !strings.Contains(text.String(), status) {
+		t.Errorf("the status of a stopped run is missing:\n%s", text.String())
 	}
 }
 
@@ -215,7 +205,7 @@ func TestRenderMinSeverity(t *testing.T) {
 		Rejected: []Rejected{{Finding: below, Reason: ReasonBelowThreshold}, {Finding: below, Reason: ReasonBelowThreshold},
 			{Finding: invalid, Reason: "cites a rule the skills do not have"}},
 	}
-	var text, md bytes.Buffer
+	var text bytes.Buffer
 	if err := Text(&text, r); err != nil {
 		t.Fatal(err)
 	}
@@ -226,11 +216,5 @@ func TestRenderMinSeverity(t *testing.T) {
 	}
 	if strings.Contains(text.String(), "a nit") {
 		t.Errorf("text lists a finding below the threshold:\n%s", text.String())
-	}
-	if err := Markdown(&md, r); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(md.String(), "a nit") || strings.Contains(md.String(), "unknown rule") {
-		t.Errorf("markdown shows rejected findings:\n%s", md.String())
 	}
 }

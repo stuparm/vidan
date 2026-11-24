@@ -293,6 +293,22 @@ func TestLoadSkipAuthors(t *testing.T) {
 	}
 }
 
+func TestLoadCommentHeader(t *testing.T) {
+	base := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\nreview:\n"
+	c, err := Load(writeConfig(t, base+"  window: 14d\n"))
+	if err != nil || c.Review.CommentHeader != "vidan review (automated) of {head}" {
+		t.Errorf("default comment_header: %v, %q", err, c.Review.CommentHeader)
+	}
+	if c, err := Load(writeConfig(t, base+"  comment_header: automated review of {head}\n")); err != nil || c.Review.CommentHeader != "automated review of {head}" {
+		t.Errorf("custom comment_header: %v, %q", err, c.Review.CommentHeader)
+	}
+	for _, bad := range []string{`"see https://x"`, `"ping @team"`, `"[x](y)"`, `"www.x"`, `"{time}"`} {
+		if _, err := Load(writeConfig(t, base+"  comment_header: "+bad+"\n")); err == nil || !strings.Contains(err.Error(), "review.comment_header") {
+			t.Errorf("comment_header %s: Load() = %v, want an error", bad, err)
+		}
+	}
+}
+
 func TestLoadMinSeverity(t *testing.T) {
 	base := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\nreview:\n"
 	c, err := Load(writeConfig(t, base+"  window: 14d\n"))
@@ -575,6 +591,50 @@ func TestLoadReviewer(t *testing.T) {
 		if _, err := Load(writeConfig(t, tt.text)); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 			t.Errorf("%s: Load() = %v, want it to contain %q", name, err, tt.wantErr)
 		}
+	}
+}
+
+func TestLoadPost(t *testing.T) {
+	const claudeSection = `
+  claude:
+    bin: /b
+    min_version: 2.1.1
+    max_version: 2.1.9
+    config_dir: /c
+    expect_org: Acme
+    model: opus
+    max_budget_usd: 1
+    timeout: 10m
+`
+	cfg := func(reviewer, post, claude string) string {
+		text := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      local_dir: /src/api\n" +
+			"      review:\n        until_reviewed_by: [\"@me\"]\n        skills: [general]\n" + post +
+			"    acme/web:\n      discover: [\"q\"]\n      local_dir: /src/web\n" +
+			"      review:\n        until_reviewed_by: [\"@me\"]\n        skills: [general]\n" +
+			"review:\n  skills_dir: skills\n  review_count: 4\n  review_interval: 1h\n"
+		if reviewer != "" {
+			text += "  reviewer: " + reviewer + "\n"
+		}
+		return text + claude
+	}
+	c, err := Load(writeConfig(t, cfg("claude", "        post: true\n", claudeSection)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.GitHub.Posting(); len(got) != 1 || got[0] != "acme/api" || c.GitHub.Repos["acme/web"].Review.Post {
+		t.Errorf("Posting() = %v", got)
+	}
+	if c, err := Load(writeConfig(t, cfg("claude", "", claudeSection))); err != nil || len(c.GitHub.Posting()) != 0 {
+		t.Errorf("without post: %v, %v", c.GitHub.Posting(), err)
+	}
+	for _, reviewer := range []string{"", "noop"} {
+		_, err := Load(writeConfig(t, cfg(reviewer, "        post: true\n", "")))
+		if want := "github.repos[acme/api].review.post needs review.reviewer claude"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("reviewer %q: Load() = %v, want it to contain %q", reviewer, err, want)
+		}
+	}
+	if _, err := Load(writeConfig(t, cfg("claude", "        post: yes please\n", claudeSection))); err == nil {
+		t.Error("post: a non-boolean was accepted")
 	}
 }
 

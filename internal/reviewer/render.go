@@ -216,35 +216,6 @@ func Text(w io.Writer, r Report) error {
 	return err
 }
 
-// Markdown writes the report as the pull request comment would read: the
-// findings with links to the lines at the reviewed head, then the sections.
-func Markdown(w io.Writer, r Report) error {
-	var b strings.Builder
-	n := len(r.Findings)
-	if r.Status != event.RunSucceeded {
-		fmt.Fprintf(&b, "**%s**\n\n", oneLine(statusLine(r)))
-	}
-	fmt.Fprintf(&b, "Review of %s as of %s: %d finding%s.\n\n", short(r.HeadSHA),
-		r.ReviewAt.UTC().Format("2006-01-02 15:04 UTC"), n, map[bool]string{true: "", false: "s"}[n == 1])
-	fmt.Fprintf(&b, "%s\n", Clean(r.Summary))
-	if n > 0 {
-		b.WriteString("\n### Findings\n")
-	}
-	for _, f := range r.Findings {
-		link := fmt.Sprintf("https://github.com/%s/blob/%s/%s#L%d", r.Repo, r.HeadSHA, f.Path, f.LineStart)
-		if f.LineEnd > f.LineStart {
-			link += fmt.Sprintf("-L%d", f.LineEnd)
-		}
-		fmt.Fprintf(&b, "\n**%s** `%s` [`%s:%s`](%s): **%s**\n\n%s\n", f.Severity, f.Rule, oneLine(f.Path), lines(f), link,
-			oneLine(f.Title), Clean(strings.TrimSpace(f.Body)))
-	}
-	for _, s := range r.Sections {
-		fmt.Fprintf(&b, "\n### %s\n\n%s\n", oneLine(s.Title), Clean(strings.TrimSpace(s.Markdown)))
-	}
-	_, err := io.WriteString(w, b.String())
-	return err
-}
-
 // statusLine says how a run that did not succeed ended.
 func statusLine(r Report) string {
 	if r.Status == "" {

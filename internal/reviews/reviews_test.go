@@ -323,3 +323,27 @@ func TestFingerprint(t *testing.T) {
 		t.Error("another symbol has the same fingerprint")
 	}
 }
+
+func TestLatestOfHead(t *testing.T) {
+	ctx := context.Background()
+	j := openJournal(t)
+	// An older head succeeded; the current head (c…) only has a failed run.
+	record(t, j, succeeded("run-old"))
+	record(t, j, failed("run-new"))
+	if err := Sync(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := LatestOfHead(ctx, j, "acme/api", 7, strings.Repeat("a", 40)); err != nil || id != "run-old" {
+		t.Errorf("LatestOfHead(old head) = %q, %v", id, err)
+	}
+	if _, err := LatestOfHead(ctx, j, "acme/api", 7, strings.Repeat("c", 40)); !errors.Is(err, ErrNotFound) {
+		t.Errorf("LatestOfHead(head with only a failed run) = %v, want ErrNotFound", err)
+	}
+	if _, err := LatestOfHead(ctx, j, "acme/api", 7, strings.Repeat("d", 40)); !errors.Is(err, ErrNotFound) {
+		t.Errorf("LatestOfHead(head with no run) = %v, want ErrNotFound", err)
+	}
+	// Latest, by contrast, falls back to the old head's run.
+	if id, _ := Latest(ctx, j, "acme/api", 7); id != "run-old" {
+		t.Errorf("Latest = %q", id)
+	}
+}

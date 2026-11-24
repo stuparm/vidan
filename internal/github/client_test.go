@@ -2,12 +2,15 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -81,7 +84,7 @@ func TestPullRequest(t *testing.T) {
 			"node_id": "PR_1", "number": 7, "title": "Add cache", "state": "open", "draft": true,
 			"html_url": "https://github.com/acme/api/pull/7", "created_at": "2026-11-01T10:00:00Z",
 			"user": {"login": "alice"},
-			"base": {"ref": "main", "sha": "b1", "repo": {"full_name": "acme/api"}},
+			"base": {"ref": "main", "sha": "b1", "repo": {"id": 41, "full_name": "acme/api", "private": true}},
 			"head": {"ref": "cache", "sha": "h1", "repo": null}
 		}`))
 	})
@@ -91,6 +94,9 @@ func TestPullRequest(t *testing.T) {
 	}
 	if pr.User.Login != "alice" || !pr.Draft || pr.Base.SHA != "b1" || pr.Head.Ref != "cache" || pr.Head.Repo != nil {
 		t.Errorf("pull request = %+v", pr)
+	}
+	if b := pr.Base.Repo; b == nil || b.ID != 41 || b.FullName != "acme/api" || !b.Private {
+		t.Errorf("base repo = %+v", pr.Base.Repo)
 	}
 	if !pr.CreatedAt.Equal(time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)) {
 		t.Errorf("created_at = %v", pr.CreatedAt)
@@ -222,5 +228,75 @@ func TestTokenFromGitHubCLI(t *testing.T) {
 	t.Setenv("PATH", t.TempDir()) // no gh
 	if _, err := Token(context.Background()); err == nil {
 		t.Error("Token() without GITHUB_TOKEN and gh succeeded")
+	}
+}
+
+func TestListIssueComments(t *testing.T) {
+	var pages []string
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/api/issues/7/comments" || r.URL.Query().Get("per_page") != "100" {
+			t.Errorf("request = %s", r.URL)
+		}
+		page := r.URL.Query().Get("page")
+		pages = append(pages, page)
+		var items []string
+		n := 100
+		if page == "2" {
+			n = 1
+		}
+		for i := 0; i < n; i++ {
+			items = append(items, fmt.Sprintf(`{"id": %s%d, "body": "b", "html_url": "u", "user": {"login": "alice"}}`, page, i))
+		}
+		w.Write([]byte("[" + strings.Join(items, ",") + "]"))
+	})
+	comments, err := c.ListIssueComments(context.Background(), "acme/api", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comments) != 101 || strings.Join(pages, ",") != "1,2" || comments[0].User.Login != "alice" {
+		t.Errorf("%d comments from pages %v", len(comments), pages)
+	}
+}
+
+func TestCreateIssueComment(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/repos/acme/api/issues/7/comments" {
+			t.Errorf("request = %s %s", r.Method, r.URL)
+		}
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["body"] != "hello" {
+			t.Errorf("body = %v, %v", body, err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"id": 42, "html_url": "https://github.com/acme/api/pull/7#issuecomment-42", "body": "hello", "user": {"login": "me"}}`))
+	})
+	comment, err := c.CreateIssueComment(context.Background(), "acme/api", 7, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if comment.ID != 42 || !strings.HasSuffix(comment.HTMLURL, "issuecomment-42") {
+		t.Errorf("comment = %+v", comment)
+	}
+}
+
+func TestCreateIssueCommentRefused(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"message": "Resource not accessible by personal access token"}`))
+	})
+	_, err := c.CreateIssueComment(context.Background(), "acme/api", 7, "hello")
+	var api *APIError
+	if !errors.As(err, &api) || api.Status != http.StatusForbidden {
+		t.Errorf("err = %v, want an APIError 403", err)
+	}
+}
+
+func TestCreatedOnlyForPost(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{}`))
+	})
+	if _, err := c.PullRequest(context.Background(), "acme/api", 7); err == nil {
+		t.Error("a 201 to a GET was taken as success")
 	}
 }

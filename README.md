@@ -22,8 +22,9 @@ do what the ticket asks, how far does it reach, do the tests pass. Then it repor
 request.
 
 > **Status.** vidan is young. Today it finds the pull requests, checks them out, reviews them with
-> your skills and keeps every review on your machine (`vidan reviews show`). Running the tests and
-> posting the comment, as in the animation, come next.
+> your skills, keeps every review on your machine (`vidan reviews show`) and posts it as a comment:
+> when you ask (`vidan reviews post`), or by itself for a repository you set to post (`review.post`).
+> Running the tests comes next.
 
 ## How it works
 
@@ -36,7 +37,8 @@ request.
 4. **Ask Claude.** `claude -p` reviews it with your skills: does it fix the ticket, how far does it
    reach, which of your rules does it break. Every tool call it makes passes `vidan guard`.
 5. **Report.** Every finding cites one of your rules and a line of the diff, and the review is
-   recorded on your machine, ready to read again.
+   recorded on your machine, ready to read again, and posted as a comment on the pull request when
+   you ask, or right away for a repository set to post.
 
 ## Why vidan
 
@@ -133,6 +135,7 @@ Ctrl-C stops a review cleanly: it is recorded as abandoned and its worktree remo
 | `vidan queue` | the pull requests waiting for review, and why the others are not |
 | `vidan review <url>` | review one pull request now (`--dry-run`, `--merged`, `--as-of`, `--output`) |
 | `vidan reviews show <url\|run>` | print a recorded review |
+| `vidan reviews post <url\|run>` | post it as a comment on its pull request (`--dry-run`, `--force`) |
 | `vidan skills` | the skills, rules, scripts and tools each repository is reviewed with |
 | `vidan events` | the journal, event by event |
 
