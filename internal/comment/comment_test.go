@@ -147,3 +147,21 @@ func TestBodyCut(t *testing.T) {
 		t.Errorf("long line: cut %v, %d bytes", cut, len(body))
 	}
 }
+
+func TestBodyIgnoresTheBugPass(t *testing.T) {
+	r := report()
+	plain, _, err := Body(r, DefaultHeader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.BugPass = &reviewer.BugPass{Status: event.RunSucceeded, CostUSD: 1,
+		Candidates:   []reviewer.Candidate{{ID: "C1", File: "a.go", Line: 1, Angle: "line", Summary: "candidate text", FailureScenario: "scenario text"}},
+		Dispositions: []reviewer.Disposition{{ID: "C1", Verdict: reviewer.VerdictRefuted, Reason: "disposition text"}}}
+	with, _, err := Body(r, DefaultHeader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if with != plain {
+		t.Errorf("the bug pass changed the comment:\n%s", with)
+	}
+}

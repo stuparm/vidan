@@ -77,6 +77,24 @@ type Review struct {
 	// Claude configures the Claude Code CLI the reviewer runs. Required only
 	// by the commands that run a review.
 	Claude *Claude `yaml:"claude"`
+
+	// BugPass, when set, runs a bug pass before every review with Claude: a
+	// separate session with Read, Grep and Glob only, which lists candidate
+	// bugs that the review then verifies (see docs/reviews.md).
+	BugPass *BugPass `yaml:"bug_pass"`
+}
+
+// BugPass configures the bug pass. Its session runs on review.claude's CLI,
+// account and model.
+type BugPass struct {
+	// Effort is the pass's reasoning effort (the CLI's --effort); unset, the
+	// CLI's default.
+	Effort string `yaml:"effort"`
+	// MaxBudgetUSD caps the pass's cost, on top of the review's.
+	MaxBudgetUSD float64 `yaml:"max_budget_usd"`
+	// Timeout caps the pass's time. review.claude.timeout covers the pass and
+	// the review together, so it must be shorter than that.
+	Timeout Span `yaml:"timeout"`
 }
 
 // The reviewers the daemon can run.
@@ -103,6 +121,10 @@ type Claude struct {
 	ExpectOrg string `yaml:"expect_org"`
 	// Model is the model the reviewer runs with.
 	Model string `yaml:"model"`
+	// Effort is the reasoning effort the review runs with (the CLI's
+	// --effort: low, medium, high, xhigh or max). Unset, the CLI's default:
+	// the settings files of config_dir do not apply to a review.
+	Effort string `yaml:"effort"`
 	// MaxBudgetUSD caps one review's cost.
 	MaxBudgetUSD float64 `yaml:"max_budget_usd"`
 	// Timeout caps one review's time.
@@ -164,6 +186,10 @@ type RepoReview struct {
 	// with, in the order the reviewer reads them. Required: there is no
 	// default set.
 	Skills []string `yaml:"skills"`
+	// BugPassSkills are skills of Skills whose text the bug pass reads as the
+	// repository's rules (for example a general review skill and the
+	// repository's coding rules). Optional; needs review.bug_pass.
+	BugPassSkills []string `yaml:"bug_pass_skills"`
 	// Post makes the daemon post every review it runs of the repository as
 	// a comment on its pull request, as vidan reviews post does: only on a
 	// private repository, a pull request from the repository itself, and one
@@ -382,6 +408,9 @@ func (c Config) validate() error {
 		seen[strings.ToLower(name)] = name
 
 		errs = append(errs, validateReview(name, g.Repos[name].Review)...)
+		if rr := g.Repos[name].Review; rr != nil && len(rr.BugPassSkills) > 0 && c.Review.BugPass == nil {
+			errs = append(errs, fmt.Errorf("github.repos[%s].review.bug_pass_skills needs review.bug_pass", name))
+		}
 
 		queries := g.Repos[name].Discover
 		if len(queries) == 0 {
@@ -428,12 +457,16 @@ var (
 	envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
-// reservedEnv are the variables vidan sets for the reviewer itself; every
-// VIDAN_ variable is reserved too.
+// Efforts are the CLI's --effort levels.
+var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
+
+// reservedEnv are the variables vidan sets for the reviewer itself (the
+// effort is review.claude.effort); every VIDAN_ variable is reserved too.
 var reservedEnv = map[string]bool{
 	"HOME": true, "PATH": true, "USER": true, "LOGNAME": true, "LANG": true, "TMPDIR": true,
 	"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": true, "SHELL": true, "ZDOTDIR": true,
 	"GIT_CONFIG_GLOBAL": true, "GIT_CONFIG_NOSYSTEM": true, "GIT_TERMINAL_PROMPT": true,
+	"CLAUDE_CODE_EFFORT_LEVEL": true,
 }
 
 // validate checks a review.claude section: every field is required.
@@ -453,6 +486,9 @@ func (c *Claude) validate() []error {
 	}
 	if strings.TrimSpace(c.Model) == "" {
 		missing("model")
+	}
+	if c.Effort != "" && !slices.Contains(Efforts, c.Effort) {
+		errs = append(errs, fmt.Errorf("review.claude.effort %q is not one of %s", c.Effort, strings.Join(Efforts, ", ")))
 	}
 	for field, v := range map[string]string{"min_version": c.MinVersion, "max_version": c.MaxVersion} {
 		switch {
@@ -577,6 +613,9 @@ func (c Config) validateReviewer() []error {
 		for _, name := range c.GitHub.Posting() {
 			errs = append(errs, fmt.Errorf("github.repos[%s].review.post needs review.reviewer claude: only a claude review is posted", name))
 		}
+		if r.BugPass != nil {
+			errs = append(errs, errors.New("review.bug_pass needs review.reviewer claude"))
+		}
 		return errs
 	case ReviewerClaude:
 	default:
@@ -588,6 +627,21 @@ func (c Config) validateReviewer() []error {
 	}
 	if r.ReviewCount != nil && *r.ReviewCount == Unlimited {
 		errs = append(errs, errors.New("review.review_count -1 (no limit) is refused with review.reviewer claude: every review spends money"))
+	}
+	if bp := r.BugPass; bp != nil {
+		if bp.Effort != "" && !slices.Contains(Efforts, bp.Effort) {
+			errs = append(errs, fmt.Errorf("review.bug_pass.effort %q is not one of %s", bp.Effort, strings.Join(Efforts, ", ")))
+		}
+		if bp.MaxBudgetUSD <= 0 {
+			errs = append(errs, errors.New("review.bug_pass.max_budget_usd is required and must be positive"))
+		}
+		switch {
+		case bp.Timeout <= 0:
+			errs = append(errs, errors.New("review.bug_pass.timeout is required"))
+		case r.Claude != nil && bp.Timeout >= r.Claude.Timeout:
+			errs = append(errs, fmt.Errorf("review.bug_pass.timeout %s must be shorter than review.claude.timeout %s, which covers the pass and the review together",
+				bp.Timeout, r.Claude.Timeout))
+		}
 	}
 	for _, name := range c.GitHub.RepoNames() {
 		if repo := c.GitHub.Repos[name]; repo.Review != nil && repo.LocalDir == "" {
@@ -649,6 +703,17 @@ func validateReview(name string, r *RepoReview) []error {
 		return nil
 	}
 	errs := validateSkills(name, r.Skills)
+	seenBP := make(map[string]bool)
+	for i, s := range r.BugPassSkills {
+		bpField := fmt.Sprintf("github.repos[%s].review.bug_pass_skills[%d]", name, i)
+		switch {
+		case seenBP[s]:
+			errs = append(errs, fmt.Errorf("%s: %q is listed twice", bpField, s))
+		case !slices.Contains(r.Skills, s):
+			errs = append(errs, fmt.Errorf("%s: %q is not one of the repository's skills", bpField, s))
+		}
+		seenBP[s] = true
+	}
 	field := fmt.Sprintf("github.repos[%s].review.until_reviewed_by", name)
 	if len(r.UntilReviewedBy) == 0 {
 		return append(errs, fmt.Errorf("%s lists no one", field))

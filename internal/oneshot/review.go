@@ -45,6 +45,8 @@ type ReviewInput struct {
 	Guard string
 	// Progress receives one line per tool call; nil for none.
 	Progress io.Writer
+	// BugPass runs a bug pass before the review; nil for none.
+	BugPass *BugPassInput
 }
 
 // Review runs the reviewer on a prepared run, read-only, and returns the
@@ -139,7 +141,35 @@ func review(ctx context.Context, in ReviewInput, dir string, r *reviewer.Report)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	schema, err := reviewer.Schema(in.Set)
+	cl := in.Claude
+	// review.claude.timeout covers the bug pass and the review together.
+	deadline := time.Now().Add(time.Duration(cl.Timeout))
+	var cands []reviewer.Candidate
+	passState := ""
+	if in.BugPass != nil {
+		timeout := min(time.Duration(in.BugPass.Config.Timeout), time.Until(deadline))
+		var bp *reviewer.BugPass
+		var err error
+		cands, bp, err = bugPass(ctx, in, filepath.Join(dir, "bugpass"), timeout)
+		r.BugPass = bp
+		addPass(r, bp)
+		if err != nil {
+			return err
+		}
+		switch {
+		case bp.Status != event.RunSucceeded:
+			passState = bp.Status
+		case len(cands) == 0:
+			passState = "none"
+		default:
+			passState = "candidates"
+		}
+	}
+	ids := make([]string, len(cands))
+	for i, c := range cands {
+		ids[i] = c.ID
+	}
+	schema, err := reviewer.Schema(in.Set, ids...)
 	if err != nil {
 		return err
 	}
@@ -152,11 +182,11 @@ func review(ctx context.Context, in ReviewInput, dir string, r *reviewer.Report)
 	prompt := reviewer.Prompt(reviewer.PromptInput{
 		Repo: in.Repo, Number: in.PR.Number, Kind: in.Target.Kind, HeadSHA: in.PR.Head.SHA,
 		MergeBase: in.Run.MergeBase, ReviewAt: in.Target.At, Context: in.Run.Context, Checkout: in.Run.Checkout,
-		Skills: skillDirs,
+		Skills: skillDirs, BugPass: passState,
 	})
 	instructions := filepath.Join(dir, "instructions.md")
 	for name, content := range map[string][]byte{
-		"instructions.md": []byte(reviewer.Instructions(in.Set, in.MinSeverity)),
+		"instructions.md": []byte(reviewer.Instructions(in.Set, in.MinSeverity, len(cands) > 0)),
 		"prompt.md":       []byte(prompt),
 		"schema.json":     schema,
 	} {
@@ -174,12 +204,11 @@ func review(ctx context.Context, in ReviewInput, dir string, r *reviewer.Report)
 	}
 	defer events.Close()
 
-	cl := in.Claude
 	tools, err := BuildTools(in.Set, cl)
 	if err != nil {
 		return err
 	}
-	policy, settings, err := writePolicy(in, tools, dir)
+	policy, settings, err := writePolicy(in, tools, dir, true)
 	if err != nil {
 		return err
 	}
@@ -240,9 +269,16 @@ func review(ctx context.Context, in ReviewInput, dir string, r *reviewer.Report)
 		"--max-budget-usd", strconv.FormatFloat(cl.MaxBudgetUSD, 'f', -1, 64),
 		"--model", cl.Model,
 	)
+	if cl.Effort != "" {
+		args = append(args, "--effort", cl.Effort)
+	}
+	left := time.Until(deadline)
+	if left <= 0 {
+		return withKind(event.ErrorTimeout, fmt.Errorf("the bug pass used all of review.claude.timeout %s", time.Duration(cl.Timeout)))
+	}
 	inv := claude.Invocation{
 		Bin: cl.Bin, Dir: in.Run.Context, Env: claude.Env(cl.ConfigDir, extra), Args: args,
-		Timeout:      time.Duration(cl.Timeout),
+		Timeout:      left,
 		Events:       events,
 		CheckInit:    checkInit(in.CLIVersion, tools.Builtins),
 		OnToolResult: func(tr claude.ToolResult) error { return audit(policy.Log, tr) },
@@ -252,13 +288,19 @@ func review(ctx context.Context, in ReviewInput, dir string, r *reviewer.Report)
 	}
 	started := time.Now()
 	init, res, runErr := claude.Run(ctx, inv)
-	r.DurationMS = time.Since(started).Milliseconds()
-	r.Model, r.Turns, r.CostUSD = init.Model, res.NumTurns, res.TotalCostUSD
+	r.DurationMS += time.Since(started).Milliseconds()
+	r.Model = init.Model
+	r.Turns += res.NumTurns
+	r.CostUSD += res.TotalCostUSD
+	r.Effort = cl.Effort
 	if init.Version != "" {
 		r.CLIVersion = init.Version
 	}
 	u := res.Usage
-	r.Tokens = event.Tokens{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens}
+	r.Tokens.Input += u.InputTokens
+	r.Tokens.Output += u.OutputTokens
+	r.Tokens.CacheRead += u.CacheReadInputTokens
+	r.Tokens.CacheWrite += u.CacheCreationInputTokens
 	if runErr != nil {
 		return withKind(cliKind(runErr), runErr)
 	}
@@ -271,18 +313,36 @@ func review(ctx context.Context, in ReviewInput, dir string, r *reviewer.Report)
 	}
 	r.Summary, r.Sections, r.NotChecked = out.Summary, out.Sections, out.NotChecked
 	r.Findings, r.Rejected = reviewer.Check(out, in.Set, reviewer.DiffFiles(diff), in.MinSeverity)
+	if r.BugPass != nil {
+		r.BugPass.Dispositions = reviewer.Dispositions(cands, out.Dispositions)
+		if r.BugPass.Status != event.RunSucceeded {
+			r.NotChecked = append(r.NotChecked, fmt.Sprintf("The bug pass did not finish (%s), so no candidate bugs were verified.", r.BugPass.Status))
+		}
+	}
 	return nil
+}
+
+// addPass adds the bug pass's time, turns, cost and tokens to the run's.
+func addPass(r *reviewer.Report, bp *reviewer.BugPass) {
+	r.DurationMS += bp.DurationMS
+	r.Turns += bp.Turns
+	r.CostUSD += bp.CostUSD
+	r.Tokens.Input += bp.Tokens.Input
+	r.Tokens.Output += bp.Tokens.Output
+	r.Tokens.CacheRead += bp.Tokens.CacheRead
+	r.Tokens.CacheWrite += bp.Tokens.CacheWrite
 }
 
 // writePolicy writes the run's guard policy, and the CLI settings that run
 // the guard before every tool call, into dir; it returns the policy and the
 // settings' path.
-func writePolicy(in ReviewInput, tools Tools, dir string) (guard.Policy, string, error) {
+// withSkills adds the run's skills copy to the roots reads may reach.
+func writePolicy(in ReviewInput, tools Tools, dir string, withSkills bool) (guard.Policy, string, error) {
 	if in.Guard == "" || !plainPath.MatchString(in.Guard) {
 		return guard.Policy{}, "", fmt.Errorf("the guard binary %q is not a plain path", in.Guard)
 	}
 	roots := []string{in.Run.Context, in.Run.Checkout}
-	if in.Run.Skills != "" {
+	if withSkills && in.Run.Skills != "" {
 		roots = append(roots, in.Run.Skills)
 	}
 	p := guard.Policy{

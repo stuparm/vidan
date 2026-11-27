@@ -172,6 +172,17 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	fmt.Fprintf(info, "findings      %s and worse (review.min_severity)\n", cfg.Review.MinSeverity)
 	fmt.Fprintf(info, "local clone   %s\n", localLine)
 	fmt.Fprintf(info, "claude        %s\n", claudeLine)
+	if bp := cfg.Review.BugPass; bp != nil {
+		rules := "no rule skills"
+		if r.Review != nil && len(r.Review.BugPassSkills) > 0 {
+			rules = "rules " + strings.Join(r.Review.BugPassSkills, ", ")
+		}
+		effort := bp.Effort
+		if effort == "" {
+			effort = "default effort"
+		}
+		fmt.Fprintf(info, "bug pass      %s, budget $%.2f, timeout %s, %s\n", effort, bp.MaxBudgetUSD, bp.Timeout, rules)
+	}
 	if *dryRun && *output == "json" {
 		desc := map[string]any{
 			"repo": name, "number": number, "title": pr.Title, "url": pr.HTMLURL, "author": pr.User.Login,
@@ -248,7 +259,7 @@ func runReview(ctx context.Context, args []string, out io.Writer) error {
 	}
 	report, reviewErr := oneshot.Review(ctx, oneshot.ReviewInput{
 		Run: run, Repo: name, PR: pr, Target: target, Set: set, Claude: *cl, CLIVersion: cliVersion, Progress: progress,
-		Guard: guardBin, MinSeverity: cfg.Review.MinSeverity,
+		Guard: guardBin, MinSeverity: cfg.Review.MinSeverity, BugPass: oneshot.NewBugPassInput(cfg, name, set),
 	})
 
 	// Record, bring the review tables up to date, remove the worktree, then

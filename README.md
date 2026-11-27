@@ -35,7 +35,8 @@ request.
 3. **Check out.** It gets its own worktree of your local clone, removed afterwards. Your branches and
    working tree are never touched.
 4. **Ask Claude.** `claude -p` reviews it with your skills: does it fix the ticket, how far does it
-   reach, which of your rules does it break. Every tool call it makes passes `vidan guard`.
+   reach, which of your rules does it break. Optionally a bug pass first lists candidate bugs, and
+   the review verifies each one. Every tool call either makes passes `vidan guard`.
 5. **Report.** Every finding cites one of your rules and a line of the diff, and the review is
    recorded on your machine, ready to read again, and posted as a comment on the pull request when
    you ask, or right away for a repository set to post.

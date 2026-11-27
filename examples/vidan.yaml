@@ -114,3 +114,12 @@ review:
       mcp__example__get_ticket:
         id: {match: "TCK-[0-9]{1,6}", required: true}
         includeComments: {type: boolean}
+  # A bug pass before every review (needs reviewer claude): a second session,
+  # with Read, Grep and Glob only, lists candidate bugs that the review then
+  # verifies. Its own budget; review.claude.timeout covers both, so the pass's
+  # timeout must be shorter. Each repository's review.bug_pass_skills say which
+  # of its skills the pass reads as rules. See docs/reviews.md.
+  # bug_pass:
+  #   effort: xhigh
+  #   max_budget_usd: 8
+  #   timeout: 10m

@@ -476,6 +476,7 @@ review:
     config_dir: ~/.claude-work
     expect_org: Acme Inc.
     model: opus
+    effort: xhigh
     max_budget_usd: 2.5
     timeout: 20m
     env:
@@ -491,7 +492,7 @@ review:
 	cl := c.Review.Claude
 	home, _ := os.UserHomeDir()
 	if cl == nil || cl.ConfigDir != filepath.Join(home, ".claude-work") || cl.Timeout != Span(20*time.Minute) ||
-		cl.MaxBudgetUSD != 2.5 || cl.Env["SCRIPT_ACCOUNT"] != "me@example.com" {
+		cl.MaxBudgetUSD != 2.5 || cl.Env["SCRIPT_ACCOUNT"] != "me@example.com" || cl.Effort != "xhigh" {
 		t.Errorf("claude = %+v", cl)
 	}
 }
@@ -516,6 +517,8 @@ func TestLoadClaudeErrors(t *testing.T) {
 		{"no timeout", map[string]string{"timeout": ""}, "", "review.claude.timeout is required"},
 		{"reserved env", nil, "    env:\n      PATH: /x\n", "review.claude.env: PATH is set by vidan"},
 		{"bad env name", nil, "    env:\n      \"A-B\": x\n", `review.claude.env: "A-B" is not a variable name`},
+		{"bad effort", nil, "    effort: ultra\n", `review.claude.effort "ultra" is not one of low, medium, high, xhigh, max`},
+		{"effort in env", nil, "    env:\n      CLAUDE_CODE_EFFORT_LEVEL: max\n", "review.claude.env: CLAUDE_CODE_EFFORT_LEVEL is set by vidan"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -587,6 +590,52 @@ func TestLoadReviewer(t *testing.T) {
 		"no claude":    {cfg("claude", "4", "/src/api", ""), "review.claude is required with review.reviewer claude"},
 		"no limit":     {cfg("claude", "-1", "/src/api", claudeSection), "review.review_count -1 (no limit) is refused"},
 		"no local_dir": {cfg("claude", "4", "", claudeSection), "github.repos[acme/api].local_dir is required with review.reviewer claude"},
+	} {
+		if _, err := Load(writeConfig(t, tt.text)); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+			t.Errorf("%s: Load() = %v, want it to contain %q", name, err, tt.wantErr)
+		}
+	}
+}
+
+func TestLoadBugPass(t *testing.T) {
+	const claudeSection = `
+  claude:
+    bin: /b
+    min_version: 2.1.1
+    max_version: 2.1.9
+    config_dir: /c
+    expect_org: Acme
+    model: opus
+    max_budget_usd: 1
+    timeout: 40m
+`
+	cfg := func(reviewer, bugPass, bpSkills, claude string) string {
+		text := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\n      local_dir: /src/api\n" +
+			"      review:\n        until_reviewed_by: [\"@me\"]\n        skills: [general, rules, data]\n" + bpSkills +
+			"review:\n  skills_dir: skills\n  review_count: 4\n  review_interval: 1h\n"
+		if reviewer != "" {
+			text += "  reviewer: " + reviewer + "\n"
+		}
+		return text + bugPass + claude
+	}
+	const ok = "  bug_pass:\n    effort: xhigh\n    max_budget_usd: 8\n    timeout: 15m\n"
+	c, err := Load(writeConfig(t, cfg("claude", ok, "        bug_pass_skills: [general, rules]\n", claudeSection)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bp := c.Review.BugPass; bp == nil || bp.Effort != "xhigh" || bp.MaxBudgetUSD != 8 || bp.Timeout != Span(15*time.Minute) ||
+		len(c.GitHub.Repos["acme/api"].Review.BugPassSkills) != 2 {
+		t.Errorf("bug pass = %+v", c.Review.BugPass)
+	}
+	for name, tt := range map[string]struct{ text, wantErr string }{
+		"noop":           {cfg("noop", ok, "", ""), "review.bug_pass needs review.reviewer claude"},
+		"no budget":      {cfg("claude", "  bug_pass:\n    timeout: 15m\n", "", claudeSection), "review.bug_pass.max_budget_usd is required"},
+		"no timeout":     {cfg("claude", "  bug_pass:\n    max_budget_usd: 8\n", "", claudeSection), "review.bug_pass.timeout is required"},
+		"timeout":        {cfg("claude", "  bug_pass:\n    max_budget_usd: 8\n    timeout: 40m\n", "", claudeSection), "must be shorter than review.claude.timeout"},
+		"effort":         {cfg("claude", "  bug_pass:\n    effort: ultra\n    max_budget_usd: 8\n    timeout: 15m\n", "", claudeSection), `review.bug_pass.effort "ultra"`},
+		"unknown skill":  {cfg("claude", ok, "        bug_pass_skills: [other]\n", claudeSection), `bug_pass_skills[0]: "other" is not one of the repository's skills`},
+		"twice":          {cfg("claude", ok, "        bug_pass_skills: [rules, rules]\n", claudeSection), `"rules" is listed twice`},
+		"skills no pass": {cfg("claude", "", "        bug_pass_skills: [rules]\n", claudeSection), "github.repos[acme/api].review.bug_pass_skills needs review.bug_pass"},
 	} {
 		if _, err := Load(writeConfig(t, tt.text)); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 			t.Errorf("%s: Load() = %v, want it to contain %q", name, err, tt.wantErr)

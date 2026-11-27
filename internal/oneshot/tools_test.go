@@ -117,6 +117,7 @@ func toolsFixture(t *testing.T, body string) (ReviewInput, string, string) {
 	in.Claude.AllowedTools = []string{"mcp__example__get_thing"}
 	in.Claude.ToolArgs = map[string]guard.Args{"mcp__example__get_thing": thingArgs}
 	in.Claude.Env = map[string]string{"EXAMPLE_X": "1"}
+	in.Claude.Effort = "xhigh"
 	return in, argsFile, envFile
 }
 
@@ -160,6 +161,9 @@ func TestReviewWithTools(t *testing.T) {
 	wantRules := "Read Grep Glob Bash(python3 " + script + ":*) ToolSearch mcp__example__get_thing"
 	if got := value("--allowedTools"); len(got) != 1 || got[0] != wantRules {
 		t.Errorf("--allowedTools %v, want %q", got, wantRules)
+	}
+	if got := value("--effort"); len(got) != 1 || got[0] != "xhigh" {
+		t.Errorf("--effort %v", got)
 	}
 	if slices.Contains(args, "--strict-mcp-config") {
 		t.Error("--strict-mcp-config with an MCP tool: it would drop the connectors")

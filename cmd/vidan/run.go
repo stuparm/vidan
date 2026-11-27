@@ -174,8 +174,12 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		attrs := []any{"reviewer", s.Reviewer, "review_count", s.Budget.Count,
 			"review_interval", cfg.Review.ReviewInterval.String(), "quiet", cfg.Review.Quiet.String()}
 		if cfg.Review.Reviewer == config.ReviewerClaude && count > 0 {
+			perReview := cfg.Review.Claude.MaxBudgetUSD
+			if bp := cfg.Review.BugPass; bp != nil {
+				perReview += bp.MaxBudgetUSD // the bug pass has its own budget
+			}
 			attrs = append(attrs, "worst_case", fmt.Sprintf("at most %d reviews per %s, up to $%.2f",
-				count, cfg.Review.ReviewInterval, float64(count)*cfg.Review.Claude.MaxBudgetUSD))
+				count, cfg.Review.ReviewInterval, float64(count)*perReview))
 		}
 		log.Info("reviews scheduled", attrs...)
 	}

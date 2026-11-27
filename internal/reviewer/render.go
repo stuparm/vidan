@@ -34,6 +34,7 @@ type Report struct {
 	// before the threshold.
 	MinSeverity string       `json:"min_severity,omitempty"`
 	Model       string       `json:"model"`
+	Effort      string       `json:"effort,omitempty"` // review.claude.effort, when set
 	CLIVersion  string       `json:"cli_version"`
 	StartedAt   time.Time    `json:"started_at"`
 	DurationMS  int64        `json:"duration_ms"` // the reviewer's, on vidan's clock
@@ -45,6 +46,10 @@ type Report struct {
 	Sections    []Section    `json:"sections"`
 	NotChecked  []string     `json:"not_checked"`
 	Rejected    []Rejected   `json:"rejected"`
+	// BugPass is what the run's bug pass did, when it had one. It is kept in
+	// result.json only, not in the journal; duration, turns, cost and tokens
+	// above are the pass's and the review's together.
+	BugPass *BugPass `json:"bug_pass,omitempty"`
 }
 
 // Normalize gives a report one form for "none", so that a report read back

@@ -233,6 +233,9 @@ func (l Library) Set(names []string) (Set, error) {
 	return set, nil
 }
 
+// TextOf is the text the reviewer is given for skills, as Set builds it.
+func TextOf(skills []Skill) string { return setText(skills) }
+
 func (l Library) names() []string {
 	names := make([]string, 0, len(l.skills))
 	for name := range l.skills {

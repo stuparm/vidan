@@ -24,8 +24,9 @@ Your machine, your configuration, your skills and the Claude Code CLI are truste
 guarantees, and breaking any of them is a vulnerability:
 
 - **The reviewer only reads.** It has Read, Grep and Glob, the scripts of the skills you listed, and
-  the MCP tools your configuration allows, nothing else. A pull request that gets it to run any
-  other command, call any other tool, or write anywhere breaks this.
+  the MCP tools your configuration allows, nothing else. The bug pass (`review.bug_pass`), a second
+  session before the review, has Read, Grep and Glob only. A pull request that gets either to run
+  any other command, call any other tool, or write anywhere breaks this.
 - **Every tool call is decided and recorded.** `vidan guard` decides each call before it runs and
   logs the decision, and vidan checks every tool result against that log. A call that runs without a
   decision, or runs although it was refused, must stop the run.
@@ -52,8 +53,9 @@ guarantees, and breaking any of them is a vulnerability:
   SHA-256 is recorded with the run. A comment that breaks any of this is a vulnerability.
 - **Secrets stay put.** The GitHub token and your CLI login never appear in the journal, the run's
   files or the logs.
-- **Spending is bounded.** A review never runs past `max_budget_usd` or `timeout`, and the daemon never
-  starts more reviews than `review_count` per `review_interval`.
+- **Spending is bounded.** A review never runs past `max_budget_usd` or `timeout`, its bug pass never
+  past `bug_pass.max_budget_usd` or `bug_pass.timeout` (inside `timeout`), and the daemon never starts
+  more reviews than `review_count` per `review_interval`.
 
 ## What is out of scope
 

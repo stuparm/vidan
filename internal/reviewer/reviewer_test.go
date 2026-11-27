@@ -140,7 +140,7 @@ func TestCheckMinSeverity(t *testing.T) {
 
 func TestInstructionsMinSeverity(t *testing.T) {
 	for min, want := range map[string]string{"P2": "only when it is P2 or worse", "": "only when it is P3 or worse"} {
-		text := Instructions(testSet(t), min)
+		text := Instructions(testSet(t), min, false)
 		if !strings.Contains(text, want) || strings.Contains(text, "{min}") {
 			t.Errorf("Instructions(%q) lacks %q", min, want)
 		}

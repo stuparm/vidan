@@ -255,7 +255,8 @@ Without `--dry-run`, `vidan review` prepares a run in
   the next one.
 - `review/`: what the reviewer was given (`instructions.md`, `prompt.md`,
   `schema.json`), what it did (`events.jsonl`, the CLI's event stream) and the
-  report (`result.json`).
+  report (`result.json`); with a bug pass, the same for the pass in
+  `review/bugpass/`.
 - `context/`: `pr.json` (the pull request in the shape `gh pr view --json`
   prints, with its commits), `pr.diff` (merge base to head, at most 4 MiB:
   a bigger pull request is refused) and `meta.json` (what was reviewed, as of
@@ -263,6 +264,59 @@ Without `--dry-run`, `vidan review` prepares a run in
 
 git runs with your global and system git configuration ignored, so a URL
 rewrite there does not apply; the clone's own `.git/config` does.
+
+### The bug pass: `review.bug_pass`
+
+```yaml
+review:
+  bug_pass:
+    effort: xhigh
+    max_budget_usd: 8
+    timeout: 15m
+github:
+  repos:
+    acme/api:
+      review:
+        skills: [review-general, api-rules, api-data]
+        bug_pass_skills: [review-general, api-rules]
+```
+
+A single review session spends most of its turns on what its skills ask for
+(context, data, sections), so a bug that needs a value followed through
+several files is easy to miss. With `review.bug_pass`, every review with
+Claude starts with a second session whose only job is to list candidate bugs,
+for recall:
+
+- It gets Read, Grep and Glob, behind the same guard, with the context and
+  the checkout as its only roots: no skill scripts, no MCP tools, none of
+  `review.claude.env` and no `VIDAN_` variables. Its instructions are vidan's
+  (angles: line by line, removed behavior, callers and callees, concurrency
+  and shared values, lifecycle and wrappers, a sweep), plus the text of the
+  repository's `bug_pass_skills` as context.
+- It answers with at most 15 candidates: file, line, angle, summary and a
+  failure scenario. vidan keeps the ones that name a regular file of the
+  checkout, cleans and cuts their text, numbers them `C1`, `C2`, ... and
+  writes them to `context/bugpass.json`.
+- The review then reads `bugpass.json` and gives every candidate a verdict:
+  `confirmed` (a crash, hang, data loss or security hole this change causes,
+  its trigger traced: a P0 or P1 finding), `trigger_unconfirmed` (the
+  mechanism holds, the trigger depends on what the code does not show: a P2
+  finding that says "Trigger not confirmed"), `not_serious`, `refuted`,
+  `not_caused` or `unclear`. Only the first two become findings, in the
+  review's own words and on a changed line; a candidate without a verdict is
+  recorded as `unclear`. The comment shows findings only, never candidates.
+- The pass has its own `max_budget_usd`; `review.claude.timeout` covers the
+  pass and the review together, so the pass's `timeout` must be shorter. A
+  pass that runs out of budget or time, or returns no or bad output, leaves
+  no candidates: the review runs without them and says so in what was not
+  checked. A pass stopped by Ctrl-C, refused at init, caught by the audit, or
+  failed in the CLI (a usage limit, for one) fails the run, so the daemon
+  tries the head again.
+- `result.json` has a `bug_pass` block: its status, time, turns, cost, tokens,
+  the candidates and the verdicts. The run's `duration_ms`, `turns`,
+  `cost_usd` and `tokens` are the two sessions' together. The journal keeps
+  the totals only; `vidan review --output json` prints the block, `vidan
+  reviews show` does not. Its files are in `review/bugpass/`.
 
 ### What a review records
 
