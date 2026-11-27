@@ -298,13 +298,16 @@ for recall:
   checkout, cleans and cuts their text, numbers them `C1`, `C2`, ... and
   writes them to `context/bugpass.json`.
 - The review then reads `bugpass.json` and gives every candidate a verdict:
-  `confirmed` (a crash, hang, data loss or security hole this change causes,
-  its trigger traced: a P0 or P1 finding), `trigger_unconfirmed` (the
+  `confirmed` (a serious defect this change causes, its trigger traced: a P0
+  or P1 finding; serious is a crash, a hang, data loss, a security hole, or
+  something that worked before and now fails every time for an input
+  production can send, unless that refusal is what the change is for), `trigger_unconfirmed` (the
   mechanism holds, the trigger depends on what the code does not show: a P2
   finding that says "Trigger not confirmed"), `not_serious`, `refuted`,
   `not_caused` or `unclear`. Only the first two become findings, in the
   review's own words and on a changed line; a candidate without a verdict is
-  recorded as `unclear`. The comment shows findings only, never candidates.
+  recorded as `unclear`. The comment shows findings only, never candidates,
+  and never names one by its id.
 - The pass has its own `max_budget_usd`; `review.claude.timeout` covers the
   pass and the review together, so the pass's `timeout` must be shorter. A
   pass that runs out of budget or time, or returns no or bad output, leaves
