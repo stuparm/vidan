@@ -351,7 +351,7 @@ func Load(path string) (Config, error) {
 		c.Review.CommentHeader = comment.DefaultHeader
 	}
 	if c.Review.SkillsDir != "" {
-		dir, err := resolvePath(c.Review.SkillsDir, filepath.Dir(path))
+		dir, err := ResolvePath(c.Review.SkillsDir, filepath.Dir(path))
 		if err != nil {
 			return Config{}, fmt.Errorf("config %s: review.skills_dir: %w", path, err)
 		}
@@ -362,7 +362,7 @@ func Load(path string) (Config, error) {
 		if r.LocalDir == "" {
 			continue
 		}
-		dir, err := resolvePath(r.LocalDir, base)
+		dir, err := ResolvePath(r.LocalDir, base)
 		if err != nil {
 			return Config{}, fmt.Errorf("config %s: github.repos[%s].local_dir: %w", path, name, err)
 		}
@@ -374,7 +374,7 @@ func Load(path string) (Config, error) {
 			if *p == "" {
 				continue
 			}
-			abs, err := resolvePath(*p, base)
+			abs, err := ResolvePath(*p, base)
 			if err != nil {
 				return Config{}, fmt.Errorf("config %s: review.claude.%s: %w", path, field, err)
 			}
@@ -762,9 +762,9 @@ func validateSkills(name string, skills []string) []error {
 	return errs
 }
 
-// resolvePath expands a leading "~/" and makes a relative path relative to
+// ResolvePath expands a leading "~/" and makes a relative path relative to
 // dir, returning an absolute path.
-func resolvePath(p, dir string) (string, error) {
+func ResolvePath(p, dir string) (string, error) {
 	switch {
 	case p == "~" || strings.HasPrefix(p, "~/"):
 		home, err := os.UserHomeDir()

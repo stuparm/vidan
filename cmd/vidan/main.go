@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -22,12 +23,31 @@ import (
 	"github.com/stuparm/vidan/internal/journal"
 )
 
-// version is set at build time with -ldflags "-X main.version=...".
+// version is vidan's version: set at build time with -ldflags
+// "-X main.version=...", else the module version go build and go install
+// stamp, else "dev" (go run and go test stamp none).
 var version = "dev"
+
+func init() {
+	if version == "dev" {
+		bi, ok := debug.ReadBuildInfo()
+		version = stampedVersion(bi, ok)
+	}
+}
+
+// stampedVersion is the main module's version in a build's information, or
+// "dev" when the build carries none.
+func stampedVersion(bi *debug.BuildInfo, ok bool) string {
+	if !ok || bi == nil || bi.Main.Version == "" || bi.Main.Version == "(devel)" {
+		return "dev"
+	}
+	return bi.Main.Version
+}
 
 const usage = `usage: vidan <command> [flags]
 
 commands:
+  init      write a first configuration for a local clone, after checking what vidan needs (vidan init -h)
   run       watch GitHub, review what waits, and post reviews where review.post is set (vidan run -h)
   queue     print the pull requests that wait for a review (vidan queue -h for flags)
   skills    print the skills each repository is reviewed with (vidan skills -h for flags)
@@ -64,6 +84,8 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 	case "version":
 		fmt.Fprintf(out, "vidan %s (%s)\n", version, runtime.Version())
 		return nil
+	case "init":
+		return runInit(ctx, args[1:], out)
 	case "run":
 		return runDaemon(ctx, args[1:], log)
 	case "queue":

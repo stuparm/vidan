@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"io"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
@@ -64,5 +65,23 @@ func TestLockDaemon(t *testing.T) {
 		t.Errorf("lock after release = %v", err)
 	} else {
 		unlock2()
+	}
+}
+
+func TestStampedVersion(t *testing.T) {
+	for _, tc := range []struct {
+		bi   *debug.BuildInfo
+		ok   bool
+		want string
+	}{
+		{nil, false, "dev"},
+		{&debug.BuildInfo{}, true, "dev"},
+		{&debug.BuildInfo{Main: debug.Module{Version: "(devel)"}}, true, "dev"},
+		{&debug.BuildInfo{Main: debug.Module{Version: "v0.0.0-20261127214923-f21662bd7a63"}}, true, "v0.0.0-20261127214923-f21662bd7a63"},
+		{&debug.BuildInfo{Main: debug.Module{Version: "v0.3.0"}}, true, "v0.3.0"},
+	} {
+		if got := stampedVersion(tc.bi, tc.ok); got != tc.want {
+			t.Errorf("stampedVersion(%+v, %v) = %q, want %q", tc.bi, tc.ok, got, tc.want)
+		}
 	}
 }
