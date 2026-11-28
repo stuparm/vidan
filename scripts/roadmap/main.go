@@ -1,9 +1,10 @@
-// Command roadmap draws docs/roadmap.yaml as a timeline, in two SVG
-// pictures, light and dark, that the README and vidan.dev show:
+// Command roadmap draws docs/roadmap.yaml as a timeline: two SVG pictures,
+// light and dark, that the README shows, and an HTML list in vidan.dev's
+// page, which stays legible at phone width:
 //
 //	go run ./scripts/roadmap
 //
-// from the repository's root. Its test fails while the pictures are stale.
+// from the repository's root. Its test fails while either is stale.
 package main
 
 import (
@@ -21,11 +22,18 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// Source is the roadmap, and Out the directory of the pictures, both
-// relative to the repository's root.
+// Source is the roadmap, Out the directory of the pictures and Page the
+// page the list goes in, all relative to the repository's root.
 const (
 	Source = "docs/roadmap.yaml"
 	Out    = "site/assets"
+	Page   = "site/index.html"
+)
+
+// The list goes in the page between these markers, each there once.
+const (
+	BeginMark = "<!-- roadmap: drawn by go run ./scripts/roadmap from docs/roadmap.yaml -->"
+	EndMark   = "<!-- /roadmap -->"
 )
 
 // The states of an item, in the order the roadmap lists them.
@@ -87,7 +95,57 @@ func run(root string) error {
 		}
 		fmt.Println("wrote", path)
 	}
+	page := filepath.Join(root, Page)
+	raw, err := os.ReadFile(page)
+	if err != nil {
+		return err
+	}
+	spliced, err := Splice(string(raw), HTML(items))
+	if err != nil {
+		return fmt.Errorf("%s: %w", page, err)
+	}
+	if err := os.WriteFile(page, []byte(spliced), 0o644); err != nil {
+		return err
+	}
+	fmt.Println("wrote", page)
 	return nil
+}
+
+// HTML is the roadmap as an ordered list, for the page; its look is the
+// page's.
+func HTML(items []Item) string {
+	var b strings.Builder
+	b.WriteString(`<ol class="roadmap">` + "\n")
+	for _, it := range items {
+		var when string
+		switch it.State {
+		case Done:
+			d, _ := time.Parse(time.DateOnly, it.Date)
+			when = `<time datetime="` + it.Date + `">` + d.Format("Jan 2") + `</time>`
+		case Now:
+			when = `<span class="pill">now</span>`
+		case Next:
+			when = "next"
+		}
+		fmt.Fprintf(&b, `  <li class="%s"><span class="when">%s</span><span class="node" aria-hidden="true"></span><div><h3>%s</h3><p>%s</p></div></li>`+"\n",
+			it.State, when, esc(it.Title), esc(it.Text))
+	}
+	b.WriteString("</ol>\n")
+	return b.String()
+}
+
+// Splice puts list into page between BeginMark and EndMark, replacing what
+// was there.
+func Splice(page, list string) (string, error) {
+	if n, m := strings.Count(page, BeginMark), strings.Count(page, EndMark); n != 1 || m != 1 {
+		return "", fmt.Errorf("the page must hold each roadmap marker once, not %d and %d times", n, m)
+	}
+	i := strings.Index(page, BeginMark) + len(BeginMark)
+	j := strings.Index(page, EndMark)
+	if j < i {
+		return "", errors.New("the roadmap's end marker comes before its begin marker")
+	}
+	return page[:i] + "\n" + list + page[j:], nil
 }
 
 // Load reads and checks the roadmap.

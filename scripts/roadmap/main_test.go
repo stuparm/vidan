@@ -29,6 +29,43 @@ func TestPicturesAreCurrent(t *testing.T) {
 	}
 }
 
+// The roadmap in site/index.html is what docs/roadmap.yaml draws.
+func TestPageIsCurrent(t *testing.T) {
+	items, err := Load(filepath.Join(root, Source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := os.ReadFile(filepath.Join(root, Page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spliced, err := Splice(string(page), HTML(items))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spliced != string(page) {
+		t.Errorf("the roadmap in %s is stale: run go run ./scripts/roadmap from the repository's root", Page)
+	}
+}
+
+func TestSplice(t *testing.T) {
+	page := "a\n" + BeginMark + "\nold\n" + EndMark + "\nb\n"
+	got, err := Splice(page, "new\n")
+	if err != nil || got != "a\n"+BeginMark+"\nnew\n"+EndMark+"\nb\n" {
+		t.Errorf("Splice = %q, %v", got, err)
+	}
+	for name, bad := range map[string]string{
+		"no markers": "a\n",
+		"no end":     BeginMark,
+		"twice":      BeginMark + EndMark + BeginMark + EndMark,
+		"end first":  EndMark + BeginMark,
+	} {
+		if _, err := Splice(bad, "x"); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestLoadRefuses(t *testing.T) {
 	for name, tc := range map[string]struct{ yaml, want string }{
 		"unknown state":      {"- {state: maybe, title: A, text: B}", `state "maybe"`},
@@ -60,8 +97,10 @@ func TestLoadRefuses(t *testing.T) {
 }
 
 func TestDrawEscapes(t *testing.T) {
-	svg := string(Draw([]Item{{State: Now, Title: "a < b & c", Text: `"quoted"`}}, Themes[0]))
-	if strings.Contains(svg, "a < b") || !strings.Contains(svg, "a &lt; b &amp; c") {
-		t.Errorf("not escaped:\n%s", svg)
+	items := []Item{{State: Now, Title: "a < b & c", Text: `"quoted"`}}
+	for name, out := range map[string]string{"svg": string(Draw(items, Themes[0])), "html": HTML(items)} {
+		if strings.Contains(out, "a < b") || !strings.Contains(out, "a &lt; b &amp; c") {
+			t.Errorf("%s: not escaped:\n%s", name, out)
+		}
 	}
 }

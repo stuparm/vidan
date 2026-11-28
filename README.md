@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/vidan.gif" width="100%" alt="A pull request opens on GitHub; vidan, on your machine, picks it up, checks it out in a worktree, asks Claude whether it fixes the ticket and how far it reaches, runs the tests and comments on the pull request.">
+  <img src="site/assets/vidan.gif" width="100%" alt="A pull request opens on GitHub; vidan, on your machine, picks it up, checks it out in a worktree, asks Claude whether it fixes the ticket and how far it reaches, runs the tests and comments on the pull request.">
 </p>
 
 vidan runs on your machine and watches GitHub for the pull requests waiting for you. When one opens,
@@ -77,7 +77,7 @@ Why this change
 Findings
   [high]   session/reload.go:88-104   (core-rules R8: a reload keeps the state of unchanged values)
            The new early return skips the disk store when the TTL is unchanged ...
-  [medium] session/reload_test.go     (review-general G3: a fix comes with a test of the bug)
+  [medium] session/reload_test.go     (core-rules R9: a fix comes with a test of the bug)
            The test covers the in-memory store but not the disk store the ticket names ...
 
 Not checked

@@ -1,4 +1,4 @@
-.PHONY: build install test vet check
+.PHONY: build install test vet check roadmap deploy-site
 
 build:
 	go build -o bin/vidan ./cmd/vidan
@@ -15,3 +15,11 @@ vet:
 
 check:
 	./scripts/denylist.sh
+
+# Draws docs/roadmap.yaml into site/assets and site/index.html.
+roadmap:
+	go run ./scripts/roadmap
+
+# Deploys site/ from origin/main to Cloudflare Pages (see the script).
+deploy-site:
+	./scripts/deploy-site.sh
