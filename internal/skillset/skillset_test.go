@@ -272,7 +272,7 @@ func TestSetSizeLimit(t *testing.T) {
 func TestExampleSkills(t *testing.T) {
 	lib := mustLoad(t, filepath.Join("..", "..", "skills"))
 	want := map[string][]string{
-		"review-general": {"G1", "G2", "G3", "G4"},
+		"review-general": {"G1", "G2", "G3", "G4", "G5", "G6"},
 		"blast-radius":   {"B1", "B2", "B3"},
 	}
 	for _, s := range lib.Skills() {

@@ -8,7 +8,7 @@ metrics live.
 
 | Skill | What it shows |
 |---|---|
-| `review-general` | a review for bugs, unintended changes, inconsistencies and risky patterns |
+| `review-general` | a review for bugs: how to read a change, and rules for first-order and second-order regressions, concurrency, unintended changes and inconsistencies; `vidan init` installs it |
 | `blast-radius` | a review that sizes a change's reach in production from profiles, metrics and usage data; the reviewer gets data tools in a later version |
 
 The format, the configuration and `vidan skills` are described in [docs/skills.md](../docs/skills.md).
