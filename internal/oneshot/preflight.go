@@ -78,8 +78,8 @@ type CLICheck struct {
 }
 
 // CheckCLI checks the CLI a review runs: its version is within
-// min_version..max_version, and the login in config_dir belongs to
-// expect_org. Both checks run.
+// min_version..max_version, and the login in config_dir (the CLI's default
+// one when unset) belongs to expect_org. Both checks run.
 func CheckCLI(ctx context.Context, cl config.Claude) CLICheck {
 	var c CLICheck
 	fail := func(format string, a ...any) { c.Problems = append(c.Problems, fmt.Sprintf(format, a...)) }
@@ -93,13 +93,22 @@ func CheckCLI(ctx context.Context, cl config.Claude) CLICheck {
 		c.VersionOK = true
 	}
 	if acct, err := claude.AuthStatus(ctx, cl.Bin, env); err != nil {
-		fail("claude: login in %s: %v", cl.ConfigDir, err)
+		fail("claude: login in %s: %v", LoginDir(cl.ConfigDir), err)
 	} else if acct.OrgName != cl.ExpectOrg {
-		fail("claude: the login in %s belongs to %q, not review.claude.expect_org %q", cl.ConfigDir, acct.OrgName, cl.ExpectOrg)
+		fail("claude: the login in %s belongs to %q, not review.claude.expect_org %q", LoginDir(cl.ConfigDir), acct.OrgName, cl.ExpectOrg)
 	} else {
 		c.Account, c.AccountOK = acct, true
 	}
 	return c
+}
+
+// LoginDir names the CLI configuration a review's login is read from, for
+// messages: config_dir, or the CLI's default one.
+func LoginDir(configDir string) string {
+	if configDir == "" {
+		return "the CLI's default configuration"
+	}
+	return configDir
 }
 
 // claudeOf is the review.claude section, empty when there is none: then no

@@ -93,7 +93,8 @@ review:
     # reviews run unnoticed.
     min_version: 2.1.323
     max_version: 2.1.330
-    # The CLI's configuration directory (CLAUDE_CONFIG_DIR): which login.
+    # The CLI's configuration directory (CLAUDE_CONFIG_DIR): which login. Leave it
+    # out to use the CLI's default configuration and login.
     config_dir: ~/.claude
     # The organization that login must belong to (claude auth status).
     expect_org: Acme Inc.

@@ -227,10 +227,11 @@ func checkGitHub(ctx context.Context, o initOptions, repo string, report func(bo
 	report(true, fmt.Sprintf("GitHub: logged in as %s, can search %s", v.Login, repo))
 }
 
-// detectClaude finds the Claude Code CLI and its login the way vidan runs it:
-// with CLAUDE_CONFIG_DIR set. It returns the claude section to write, or nil
-// when the CLI or a login is missing; that is not a failure, since vidan
-// watches without it.
+// detectClaude finds the Claude Code CLI and its login the way vidan runs
+// it: with $CLAUDE_CONFIG_DIR when the shell sets it (and config_dir then
+// names it), else with the CLI's default configuration. It returns the claude
+// section to write, or nil when the CLI or a login is missing; that is not a
+// failure, since vidan watches without it.
 func detectClaude(ctx context.Context, o initOptions, report func(bool, string, ...string), note func(string, ...string)) *config.Claude {
 	bin := o.ClaudeBin
 	if bin == "" {
@@ -249,15 +250,12 @@ func detectClaude(ctx context.Context, o initOptions, report func(bool, string, 
 		return nil
 	}
 	configDir := os.Getenv("CLAUDE_CONFIG_DIR")
-	if configDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			note("Claude Code: " + err.Error())
-			return nil
-		}
-		configDir = filepath.Join(home, ".claude")
-	}
 	env := claude.Env(configDir, nil)
+	where := oneshot.LoginDir(configDir)
+	cli := "claude"
+	if configDir != "" {
+		cli = "CLAUDE_CONFIG_DIR=" + configDir + " claude"
+	}
 	ver, err := claude.Version(ctx, bin, env)
 	if err != nil || !config.ValidVersion(ver) {
 		note(fmt.Sprintf("Claude Code: %s did not print a version vidan can pin (%q, %v), so the configuration only watches", bin, ver, err))
@@ -265,19 +263,18 @@ func detectClaude(ctx context.Context, o initOptions, report func(bool, string, 
 	}
 	acct, err := claude.AuthStatus(ctx, bin, env)
 	if err != nil {
-		note(fmt.Sprintf("Claude Code: %s %s finds no login in %s, so the configuration only watches", bin, ver, configDir),
-			"vidan runs the CLI with CLAUDE_CONFIG_DIR set to that directory, and needs a login made for it:",
-			"  CLAUDE_CONFIG_DIR="+configDir+" claude auth status   shows what vidan sees",
-			"  CLAUDE_CONFIG_DIR="+configDir+" claude auth login    logs in for it",
+		note(fmt.Sprintf("Claude Code: %s %s finds no login in %s, so the configuration only watches", bin, ver, where),
+			"  "+cli+" auth status   shows what vidan sees",
+			"  "+cli+" auth login    logs in",
 			"then run vidan init --force")
 		return nil
 	}
 	if strings.TrimSpace(acct.OrgName) == "" {
-		note("Claude Code: the login in "+configDir+" names no organization, which review.claude.expect_org needs; the configuration only watches",
+		note("Claude Code: the login in "+where+" names no organization, which review.claude.expect_org needs; the configuration only watches",
 			"add a claude section by hand (see examples/vidan.yaml)")
 		return nil
 	}
-	report(true, fmt.Sprintf("Claude Code: %s at %s, logged in for %s in %s", ver, bin, acct.OrgName, configDir),
+	report(true, fmt.Sprintf("Claude Code: %s at %s, logged in for %s in %s", ver, bin, acct.OrgName, where),
 		"vidan runs only this CLI version (review.claude.min_version..max_version): raise max_version after the CLI updates")
 	return &config.Claude{
 		Bin: bin, MinVersion: ver, MaxVersion: ver, ConfigDir: configDir, ExpectOrg: acct.OrgName,
@@ -384,7 +381,10 @@ review:
     # release notes and raise max_version.
     min_version: {{q .MinVersion}}
     max_version: {{q .MaxVersion}}
+{{- if .ConfigDir}}
+    # The CLI's configuration directory: which login a review runs on.
     config_dir: {{q .ConfigDir}}
+{{- end}}
     # The organization the login must belong to.
     expect_org: {{q .ExpectOrg}}
     model: opus

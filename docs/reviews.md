@@ -190,7 +190,8 @@ reviewer and prints the report. `--dry-run` only checks and describes.
   profiles and logs from then may be gone.
 - It checks that the skills load, that `local_dir` is a work tree whose origin
   is the repository, that the CLI's version is within `min_version` and
-  `max_version`, and that the login in `config_dir` belongs to `expect_org`.
+  `max_version`, and that the login in `config_dir` (the CLI's default one when
+  `config_dir` is not set) belongs to `expect_org`.
   It reads the pull request with one GitHub API call and writes nothing.
 
 ### Tools

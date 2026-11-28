@@ -60,10 +60,15 @@ func AuthStatus(ctx context.Context, bin string, env []string) (Account, error) 
 }
 
 // Env returns the environment a CLI run gets: only HOME, PATH, USER,
-// LOGNAME, LANG and TMPDIR from vidan's own, CLAUDE_CONFIG_DIR, and extra.
-// Nothing else of vidan's environment reaches it.
+// LOGNAME, LANG and TMPDIR from vidan's own, CLAUDE_CONFIG_DIR when
+// configDir is set, and extra. Nothing else of vidan's environment reaches
+// it: with configDir empty the CLI uses its default configuration and login,
+// also when vidan itself runs with CLAUDE_CONFIG_DIR set.
 func Env(configDir string, extra map[string]string) []string {
-	env := []string{"CLAUDE_CONFIG_DIR=" + configDir}
+	var env []string
+	if configDir != "" {
+		env = append(env, "CLAUDE_CONFIG_DIR="+configDir)
+	}
 	for _, k := range []string{"HOME", "PATH", "USER", "LOGNAME", "LANG", "TMPDIR"} {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)

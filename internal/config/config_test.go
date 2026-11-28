@@ -497,6 +497,26 @@ review:
 	}
 }
 
+func TestLoadClaudeWithoutConfigDir(t *testing.T) {
+	c, err := Load(writeConfig(t, `github:
+  repos:
+    acme/api:
+      discover: ["q"]
+review:
+  claude:
+    bin: /b
+    min_version: 2.1.1
+    max_version: 2.1.9
+    expect_org: Acme
+    model: opus
+    max_budget_usd: 1
+    timeout: 10m
+`))
+	if err != nil || c.Review.Claude == nil || c.Review.Claude.ConfigDir != "" {
+		t.Fatalf("claude = %+v, %v", c.Review.Claude, err)
+	}
+}
+
 func TestLoadClaudeErrors(t *testing.T) {
 	base := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\nreview:\n  claude:\n"
 	full := map[string]string{

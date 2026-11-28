@@ -114,7 +114,8 @@ type Claude struct {
 	MinVersion string `yaml:"min_version"`
 	MaxVersion string `yaml:"max_version"`
 	// ConfigDir is the CLI's configuration directory (CLAUDE_CONFIG_DIR):
-	// which login the reviewer runs on.
+	// which login the reviewer runs on. Unset, vidan leaves CLAUDE_CONFIG_DIR
+	// unset and the CLI uses its default configuration and login.
 	ConfigDir string `yaml:"config_dir"`
 	// ExpectOrg is the organization that login must belong to; a review
 	// refuses to run on any other.
@@ -469,7 +470,8 @@ var reservedEnv = map[string]bool{
 	"CLAUDE_CODE_EFFORT_LEVEL": true,
 }
 
-// validate checks a review.claude section: every field is required.
+// validate checks a review.claude section: every field is required but
+// config_dir, effort, env, allowed_tools and tool_args.
 func (c *Claude) validate() []error {
 	var errs []error
 	missing := func(field string) {
@@ -477,9 +479,6 @@ func (c *Claude) validate() []error {
 	}
 	if c.Bin == "" {
 		missing("bin")
-	}
-	if c.ConfigDir == "" {
-		missing("config_dir")
 	}
 	if strings.TrimSpace(c.ExpectOrg) == "" {
 		missing("expect_org")

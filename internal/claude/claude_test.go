@@ -49,3 +49,14 @@ func TestEnvIsMinimal(t *testing.T) {
 		t.Errorf("Env =\n%s", env)
 	}
 }
+
+func TestEnvWithoutAConfigDir(t *testing.T) {
+	// vidan's own CLAUDE_CONFIG_DIR never reaches the CLI: without a
+	// config_dir, the CLI uses its default login.
+	t.Setenv("CLAUDE_CONFIG_DIR", "/mine")
+	for _, kv := range Env("", nil) {
+		if strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") {
+			t.Errorf("Env(\"\") has %s", kv)
+		}
+	}
+}

@@ -267,3 +267,33 @@ func TestYAMLScalar(t *testing.T) {
 		t.Error("a two-line value was accepted")
 	}
 }
+
+func TestInitUsesTheDefaultLogin(t *testing.T) {
+	root, cfgPath := initEnv(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	clone := initClone(t, root, "git@github.com:acme/api.git")
+	// The fake is logged in only when CLAUDE_CONFIG_DIR is not set at all,
+	// as the CLI's default login is.
+	bin := filepath.Join(root, "claude-default")
+	script := "#!/bin/sh\ncase \"$1\" in\n--version) echo '2.1.323 (Claude Code)' ;;\nauth)\n" +
+		"  if [ -n \"${CLAUDE_CONFIG_DIR+set}\" ]; then echo '{\"loggedIn\": false}'; exit 1; fi\n" +
+		"  echo '{\"loggedIn\": true, \"orgName\": \"Acme Inc.\"}' ;;\nesac\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	o := initOpts(root, clone, initGitHub(t, http.StatusOK), bin)
+	if err := initVidan(context.Background(), o, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := cfg.Review.Claude
+	if cl == nil || cl.ConfigDir != "" || cl.ExpectOrg != "Acme Inc." {
+		t.Fatalf("claude = %+v", cl)
+	}
+	if p := oneshot.CheckCLI(context.Background(), *cl).Problems; len(p) > 0 {
+		t.Errorf("CheckCLI: %v", p)
+	}
+}
