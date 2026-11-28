@@ -1,0 +1,49 @@
+# vidan's roadmap, drawn in the README and on vidan.dev. After an edit, run
+#
+#   go run ./scripts/roadmap
+#
+# from the repository's root; go test fails while the pictures are stale.
+#
+# state: done (with the date it landed), now or next, in that order.
+# title: at most 32 characters; text: one line, at most 64.
+
+- state: done
+  date: 2026-11-07
+  title: Watch
+  text: Finds pull requests with GitHub search, and follows each one
+- state: done
+  date: 2026-11-13
+  title: Queue and budget
+  text: Picks what waits for your review, within a budget you set
+- state: done
+  date: 2026-11-16
+  title: Skills
+  text: Your rules, as Agent Skills with scripts and references
+- state: done
+  date: 2026-11-17
+  title: Reviews behind a guard
+  text: Claude Code reviews a worktree; every tool call is checked
+- state: done
+  date: 2026-11-24
+  title: Comments
+  text: The review lands on the pull request, by hand or by itself
+- state: done
+  date: 2026-11-27
+  title: Bug pass
+  text: A second session lists likely bugs, and the review checks each
+- state: done
+  date: 2026-11-28
+  title: vidan init
+  text: One command checks your setup and writes a first config
+- state: now
+  title: vidan.dev
+  text: A home for vidan, and the source in the open
+- state: next
+  title: Learn from your comments
+  text: Your replies and reactions to reviews become evals
+- state: next
+  title: Run the tests
+  text: The pull request's tests, run in its worktree
+- state: next
+  title: vidan mcp
+  text: Ask your own agent about the reviews vidan keeps

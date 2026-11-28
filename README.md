@@ -24,7 +24,7 @@ request.
 > **Status.** vidan is young. Today it finds the pull requests, checks them out, reviews them with
 > your skills, keeps every review on your machine (`vidan reviews show`) and posts it as a comment:
 > when you ask (`vidan reviews post`), or by itself for a repository you set to post (`review.post`).
-> Running the tests comes next.
+> Running the tests comes next: see the [roadmap](#roadmap).
 
 ## How it works
 
@@ -36,7 +36,7 @@ request.
    working tree are never touched.
 4. **Ask Claude.** `claude -p` reviews it with your skills: does it fix the ticket, how far does it
    reach, which of your rules does it break. Optionally a bug pass first lists candidate bugs, and
-   the review verifies each one. Every tool call either makes passes `vidan guard`.
+   the review verifies each one. Every tool call passes `vidan guard` first.
 5. **Report.** Every finding cites one of your rules and a line of the diff, and the review is
    recorded on your machine, ready to read again, and posted as a comment on the pull request when
    you ask, or right away for a repository set to post.
@@ -92,24 +92,28 @@ logged in.
 
 ```sh
 go install github.com/stuparm/vidan/cmd/vidan@latest
-mkdir -p ~/.config/vidan
-curl -fsSL https://raw.githubusercontent.com/stuparm/vidan/main/examples/vidan.yaml \
-  -o ~/.config/vidan/vidan.yaml       # then put your repositories in it
+cd ~/src/api          # your clone of the repository to watch
+vidan init
 ```
 
-**1. Watch, for free.** With the default `reviewer: noop`, vidan discovers, tracks and queues, and
-spends no tokens:
+`vidan init` checks what vidan needs: your GitHub token and that it can see the repository, and the
+Claude Code CLI with the login vidan will use. It adds the starter skill `review-general` to
+`~/vidan-skills` and writes `~/.config/vidan/vidan.yaml`, which watches the pull requests that
+request your review. Every setting is described in [examples/vidan.yaml](examples/vidan.yaml).
+
+**1. Watch, for free.** With `reviewer: noop`, as `vidan init` writes it, vidan discovers, tracks
+and queues, and spends no tokens:
 
 ```sh
 vidan run --once      # one discovery pass, one tracking pass
 vidan queue           # what waits for a review, in order
 ```
 
-**2. Write your first skill.** Copy an example into your own skills directory and make it yours:
+**2. Make the skill yours.** `review-general` is a start: add the rules only your team knows, or
+more skills next to it (see [Skills](#skills)).
 
 ```sh
-git clone https://github.com/stuparm/vidan /tmp/vidan
-cp -r /tmp/vidan/skills/review-general ~/vidan-skills/
+$EDITOR ~/vidan-skills/review-general/SKILL.md
 vidan skills          # the skills each repository is reviewed with
 ```
 
@@ -120,7 +124,7 @@ vidan review --dry-run https://github.com/acme/api/pull/123   # checks everythin
 vidan review https://github.com/acme/api/pull/123
 ```
 
-**4. Let it run.** Set `reviewer: claude` and a budget, then:
+**4. Let it run.** Set `review.reviewer` to `claude` in the configuration, then:
 
 ```sh
 caffeinate -is vidan run      # macOS: keep the laptop awake while it works
@@ -128,10 +132,24 @@ caffeinate -is vidan run      # macOS: keep the laptop awake while it works
 
 Ctrl-C stops a review cleanly: it is recorded as abandoned and its worktree removed.
 
+## What it costs
+
+vidan is free. A review runs on your Claude Code CLI and spends your Claude usage, and how much
+depends mostly on your skills and the size of the change. What we see:
+
+| Setup | One review |
+|---|---|
+| Rules and data skills | about $0.50 to $2, a few minutes |
+| The same, with the bug pass | about $5 to $9, 10 to 20 minutes |
+
+Every review stops at `review.claude.max_budget_usd` or `timeout`, whichever comes first, and
+`review_count` caps how many run per `review_interval`.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
+| `vidan init` | check your setup and write a first configuration, in a clone (`--clone`, `--skills`, `--force`) |
 | `vidan run [--once]` | discover, track and review, until stopped |
 | `vidan queue` | the pull requests waiting for review, and why the others are not |
 | `vidan review <url>` | review one pull request now (`--dry-run`, `--merged`, `--as-of`, `--output`) |
@@ -176,6 +194,16 @@ since the review started, and any MCP argument your rules do not allow. Scripts 
 environment, with your shell configuration kept out. The details are in
 [docs/reviews.md](docs/reviews.md#tools), and how to report a way around them is in
 [SECURITY.md](SECURITY.md).
+
+## Roadmap
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/assets/roadmap-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="site/assets/roadmap-light.svg">
+  <img src="site/assets/roadmap-light.svg" alt="vidan's roadmap: what is done, what is being built now, and what comes next.">
+</picture>
+
+The roadmap is drawn from [docs/roadmap.yaml](docs/roadmap.yaml).
 
 ## Documentation
 
