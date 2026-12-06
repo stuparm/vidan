@@ -750,3 +750,51 @@ review:
 		}
 	}
 }
+
+func TestNotifications(t *testing.T) {
+	// No file: the built-in symbols.
+	n, err := LoadNotifications(filepath.Join(t.TempDir(), "missing.yaml"))
+	if err != nil || n.Symbols != nil {
+		t.Fatalf("missing file: %+v, %v", n, err)
+	}
+	// Only the notifications section is validated: no GitHub section needed.
+	n, err = LoadNotifications(writeConfig(t, `
+notifications:
+  symbols:
+    ticket.answered: "👀"
+    review.failed: "!"
+    alert.firing: "⚠️"
+`))
+	if err != nil || n.Symbols["ticket.answered"] != "👀" || n.Symbols["alert.firing"] != "⚠️" {
+		t.Fatalf("symbols: %+v, %v", n, err)
+	}
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"text":      {"notifications:\n  symbols:\n    x: \"abcde\"\n", "is not one symbol"},
+		"three":     {"notifications:\n  symbols:\n    x: \"日本\"\n", "is not one symbol"},
+		"empty":     {"notifications:\n  symbols:\n    x: \"\"\n", "is not one symbol"},
+		"escape":    {"notifications:\n  symbols:\n    x: \"\\e\"\n", "is not one symbol"},
+		"kind":      {"notifications:\n  symbols:\n    Bad Kind: \"!\"\n", "kind \"Bad Kind\""},
+		"typo":      {"notifications:\n  symbol:\n    x: \"!\"\n", "field symbol not found"},
+		"elsewhere": {"github:\n  repo: {}\n", "field repo not found"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadNotifications(writeConfig(t, tc.yaml))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err %v, want %q", err, tc.want)
+			}
+		})
+	}
+	// The full load checks the section too.
+	_, err = Load(writeConfig(t, `
+github:
+  repos:
+    acme/api:
+      discover: ["is:pr is:open"]
+notifications:
+  symbols:
+    x: "too long"
+`))
+	if err == nil || !strings.Contains(err.Error(), "notifications.symbols[x]") {
+		t.Errorf("Load: %v", err)
+	}
+}

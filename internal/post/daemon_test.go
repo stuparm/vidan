@@ -14,6 +14,7 @@ import (
 	"github.com/stuparm/vidan/internal/comment"
 	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/github"
+	"github.com/stuparm/vidan/internal/inbox"
 	"github.com/stuparm/vidan/internal/journal"
 	"github.com/stuparm/vidan/internal/reviewer"
 	"github.com/stuparm/vidan/internal/reviews"
@@ -156,6 +157,35 @@ func TestPassSettlesRefused(t *testing.T) {
 	if err := d.Pass(ctx, "me"); err != nil || gh.reads != 1 {
 		t.Errorf("a refused run was looked at again: reads %d", gh.reads)
 	}
+	// A refusal is the normal path (others' pull requests, a newer head):
+	// the notifier tells of the review, the posting pass adds nothing.
+	if items := notifications(t, d.Journal); len(items) != 0 {
+		t.Errorf("notifications after a refusal: %+v", items)
+	}
+}
+
+func notifications(t *testing.T, j *journal.Journal) []inbox.Item {
+	t.Helper()
+	items, err := inbox.Load(context.Background(), j, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return items
+}
+
+func TestPassPostedLeavesTheNotificationToTheNotifier(t *testing.T) {
+	ctx := context.Background()
+	d, gh, _ := testDaemon(t)
+	if err := StartCursors(ctx, d.Journal, d.Repos, d.Repos); err != nil {
+		t.Fatal(err)
+	}
+	recordRun(t, d.Journal, "r", head, event.SourceEngine, event.RunSucceeded)
+	if err := d.Pass(ctx, "me"); err != nil || gh.created != 1 {
+		t.Fatalf("pass: %v, created %d", err, gh.created)
+	}
+	if items := notifications(t, d.Journal); len(items) != 0 {
+		t.Errorf("a posted review notified from the posting pass: %+v", items)
+	}
 }
 
 func TestPassRateLimit(t *testing.T) {
@@ -209,6 +239,11 @@ func TestPassFailures(t *testing.T) {
 			reads := gh.reads
 			if err := d.Pass(ctx, "me"); err != nil || gh.reads != reads || gh.created != 0 {
 				t.Errorf("after settling: reads %d -> %d, created %d", reads, gh.reads, gh.created)
+			}
+			items := notifications(t, d.Journal)
+			if len(items) != 1 || items[0].Kind != inbox.KindPostFailed || items[0].PR != 7 ||
+				!strings.Contains(items[0].Title, "not posted") {
+				t.Errorf("notifications after the failure: %+v", items)
 			}
 		})
 	}

@@ -13,17 +13,75 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/stuparm/vidan/internal/comment"
 	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/guard"
+	"github.com/stuparm/vidan/internal/termtext"
 	"go.yaml.in/yaml/v3"
 )
 
 // Config is vidan's configuration file.
 type Config struct {
-	GitHub GitHub `yaml:"github"`
-	Review Review `yaml:"review"`
+	GitHub        GitHub        `yaml:"github"`
+	Review        Review        `yaml:"review"`
+	Notifications Notifications `yaml:"notifications"`
+}
+
+// Notifications configures how vidan watch shows the inbox.
+type Notifications struct {
+	// Symbols maps a notification kind to the symbol vidan watch shows for
+	// it, in place of the built-in one: one character, or an emoji, at most
+	// two cells wide.
+	Symbols map[string]string `yaml:"symbols"`
+}
+
+// maxSymbolRunes bounds a symbol: an emoji with a variation selector, or a
+// short sequence, but never text.
+const maxSymbolRunes = 4
+
+func (n Notifications) validate() []error {
+	var errs []error
+	for _, kind := range sortedKeys(n.Symbols) {
+		sym := n.Symbols[kind]
+		if !event.NotificationName.MatchString(kind) {
+			errs = append(errs, fmt.Errorf("notifications.symbols: kind %q is not lower-case letters, digits, '.', '_' or '-' (at most 40)", kind))
+		}
+		w := termtext.Width(sym)
+		if sym == "" || strings.ContainsFunc(sym, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) ||
+			utf8.RuneCountInString(sym) > maxSymbolRunes || w < 1 || w > 2 {
+			errs = append(errs, fmt.Errorf("notifications.symbols[%s] %q is not one symbol of one or two cells", kind, sym))
+		}
+	}
+	return errs
+}
+
+// LoadNotifications reads only what vidan watch needs: the notifications
+// section. The whole file is decoded strictly, so a typo anywhere is still an
+// error, but only the notifications section is validated, so that watching
+// the inbox works without a GitHub configuration. A missing file gives the
+// defaults.
+func LoadNotifications(path string) (Notifications, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Notifications{}, nil
+	}
+	if err != nil {
+		return Notifications{}, fmt.Errorf("config: %w", err)
+	}
+	defer f.Close()
+	var c Config
+	dec := yaml.NewDecoder(f)
+	dec.KnownFields(true)
+	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
+		return Notifications{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	if err := errors.Join(c.Notifications.validate()...); err != nil {
+		return Notifications{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	return c.Notifications, nil
 }
 
 // Review configures the review queue: which pull requests wait for a review.
@@ -448,6 +506,7 @@ func (c Config) validate() error {
 	if c.Review.Claude != nil {
 		errs = append(errs, c.Review.Claude.validate()...)
 	}
+	errs = append(errs, c.Notifications.validate()...)
 	return errors.Join(errs...)
 }
 

@@ -132,6 +132,12 @@ caffeinate -is vidan run      # macOS: keep the laptop awake while it works
 
 Ctrl-C stops a review cleanly: it is recorded as abandoned and its worktree removed.
 
+**5. Watch what it does.** In another terminal, or a tmux pane:
+
+```sh
+vidan watch           # reviews posted, done or failed, live; ↵ opens one, d clears it
+```
+
 ## What it costs
 
 vidan is free. A review runs on your Claude Code CLI and spends your Claude usage, and how much
@@ -156,6 +162,9 @@ Every review stops at `review.claude.max_budget_usd` or `timeout`, whichever com
 | `vidan reviews show <url\|run>` | print a recorded review |
 | `vidan reviews post <url\|run>` | post it as a comment on its pull request (`--dry-run`, `--force`) |
 | `vidan skills` | the skills, rules, scripts and tools each repository is reviewed with |
+| `vidan watch` | the inbox of notifications, live in a terminal or a tmux pane: open, follow the link, clear |
+| `vidan inbox` | list the notifications, or clear them (`clear ID...`, `clear -all`) |
+| `vidan notify "<title>"` | add a notification, from another tool (`-kind`, `-url`, `-body`, `-from`, `-key`) |
 | `vidan events` | the journal, event by event |
 
 ## Skills
@@ -211,6 +220,7 @@ The roadmap is drawn from [docs/roadmap.yaml](docs/roadmap.yaml).
 - [The review queue](docs/queue.md): who waits, in which order, and why
 - [Reviews](docs/reviews.md): the budget, a run, the guard, what is recorded
 - [Skills](docs/skills.md): the format, the configuration, tools
+- [Notifications](docs/notifications.md): the inbox, `vidan watch`, and `vidan notify` for other tools
 - [ADR 0001](docs/adr/0001-event-journal.md): why an append-only journal is the source of truth
 
 ## License

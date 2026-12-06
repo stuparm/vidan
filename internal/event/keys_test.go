@@ -32,6 +32,20 @@ func TestDerivedKey(t *testing.T) {
 	}
 }
 
+func TestDerivedKeyUnchangedByNewSubjectFields(t *testing.T) {
+	// Pinned from before Subject.Notification existed: a key that changes
+	// would let the journal record an observed fact twice.
+	const want = "d:b9c12ce77480ce607db8f5fad28bc3610b9c3fa00132ffe20b41b60221021ecf"
+	got := DerivedKey("pr.mergeability_changed", Subject{Repo: "acme/api", PR: 7, RevisionID: "r1", RunID: "run1"}, "sha1", "UNKNOWN")
+	if got != want {
+		t.Fatalf("DerivedKey changed for an existing subject: %s, want %s", got, want)
+	}
+	withNotification := Subject{Repo: "acme/api", PR: 7, RevisionID: "r1", RunID: "run1", Notification: "n1"}
+	if DerivedKey("pr.mergeability_changed", withNotification, "sha1", "UNKNOWN") == want {
+		t.Error("a notification ID did not change the key")
+	}
+}
+
 func TestTimerKey(t *testing.T) {
 	at := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 	if TimerKey("quiet_period", "r1", at) == TimerKey("quiet_period", "r1", at.Add(time.Nanosecond)) {

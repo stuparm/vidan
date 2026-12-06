@@ -38,6 +38,12 @@ func DerivedKey(t Type, s Subject, parts ...string) string {
 	write(s.CheckID)
 	write(s.FindingID)
 	write(s.ActionID)
+	// Written only when set, so that every key derived before the field
+	// existed stays the same.
+	if s.Notification != "" {
+		write("notification")
+		write(s.Notification)
+	}
 	for _, p := range parts {
 		write(p)
 	}

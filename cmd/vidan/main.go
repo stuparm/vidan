@@ -1,4 +1,5 @@
-// Command vidan is a local review engine for pull requests.
+// Command vidan is a local review engine for pull requests, with an inbox of
+// notifications that vidan watch shows.
 package main
 
 import (
@@ -53,6 +54,9 @@ commands:
   skills    print the skills each repository is reviewed with (vidan skills -h for flags)
   review    review one pull request by its URL (vidan review -h for flags)
   reviews   show a recorded review, or post it on its pull request (vidan reviews -h)
+  watch     show the inbox of notifications live in the terminal (vidan watch -h)
+  inbox     list the notifications, or clear them (vidan inbox -h)
+  notify    add a notification to the inbox, for other tools (vidan notify -h)
   events    print events from the journal (vidan events -h for flags)
   version   print the version
 `
@@ -96,6 +100,12 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 		return runReviews(ctx, args[1:], out)
 	case "skills":
 		return runSkills(args[1:], out)
+	case "watch":
+		return runWatch(ctx, args[1:])
+	case "inbox":
+		return runInbox(ctx, args[1:], out)
+	case "notify":
+		return runNotify(ctx, args[1:], os.Stdin, out)
 	case "events":
 		return runEvents(ctx, args[1:], out)
 	case "help", "-h", "--help":
@@ -174,6 +184,9 @@ func subjectString(s event.Subject) string {
 	}
 	if s.RunID != "" {
 		parts = append(parts, "run="+s.RunID)
+	}
+	if s.Notification != "" {
+		parts = append(parts, "notification="+s.Notification)
 	}
 	if len(parts) == 0 {
 		return "-"

@@ -464,8 +464,12 @@ func TestTickNotNow(t *testing.T) {
 	f = newFixture(t, Budget{Count: Unlimited}, r2)
 	f.pr(1, "a", 0)
 	f.pr(2, "b", 0)
-	if res := f.tick(); res.Run != nil || len(r2.prepared) != 1 || len(f.runEvents()) != 0 {
+	res = f.tick()
+	if res.Run != nil || len(r2.prepared) != 1 || len(f.runEvents()) != 0 {
 		t.Errorf("blocked tick ran %+v after preparing %v", res.Run, r2.prepared)
+	}
+	if res.Blocked == nil || res.Blocked.Error() != "the login expired" {
+		t.Errorf("Blocked = %v, want the reason", res.Blocked)
 	}
 }
 
@@ -499,9 +503,16 @@ func TestTickBreaker(t *testing.T) {
 	for range MaxFailuresInARow - 1 {
 		f.tick()
 	}
+	if f.s.Halted() != nil {
+		t.Fatal("halted before the breaker trips")
+	}
 	res, err := f.s.Tick(context.Background(), f.rules, "me")
 	if err != nil || res.Status != event.RunFailed {
 		t.Fatalf("third failure = %+v, %v", res, err)
+	}
+	// The tick that trips the breaker returns no error; Halted says it.
+	if !errors.Is(f.s.Halted(), ErrHalted) {
+		t.Errorf("Halted() = %v after the tripping tick", f.s.Halted())
 	}
 	if _, err := f.s.Tick(context.Background(), f.rules, "me"); !errors.Is(err, ErrHalted) {
 		t.Errorf("tick after %d failures in a row = %v, want ErrHalted", MaxFailuresInARow, err)

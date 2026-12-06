@@ -10,7 +10,9 @@ import (
 
 	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/github"
+	"github.com/stuparm/vidan/internal/inbox"
 	"github.com/stuparm/vidan/internal/journal"
+	"github.com/stuparm/vidan/internal/reviewer"
 	"github.com/stuparm/vidan/internal/reviews"
 )
 
@@ -158,6 +160,16 @@ func (d *Daemon) passRepo(ctx context.Context, repo, login string) (stop bool, e
 			}
 			d.Log.Error("posting failed; the review is not posted", "pr", pr, "run", run.RunID,
 				"attempts", d.attempts[run.RunID], "err", err)
+		}
+		// The notifier (package inbox) tells of every review, posted or not;
+		// a review that could not be posted is told here, with the cursor.
+		batch := journal.Batch{Cursors: []journal.Cursor{{Key: key, Value: strconv.FormatInt(run.Seq, 10)}}}
+		if err != nil {
+			if ev, nerr := postFailed(repo, run.RunID, report, err); nerr != nil {
+				d.Log.Warn("the post failure could not be added to the inbox", "pr", pr, "run", run.RunID, "err", nerr)
+			} else {
+				batch.Events = append(batch.Events, ev)
+			}
 		} else {
 			switch out.Status {
 			case Busy:
@@ -170,8 +182,7 @@ func (d *Daemon) passRepo(ctx context.Context, repo, login string) (stop bool, e
 			}
 		}
 		delete(d.attempts, run.RunID)
-		if _, err := d.Journal.Write(context.WithoutCancel(ctx), journal.Batch{Cursors: []journal.Cursor{
-			{Key: key, Value: strconv.FormatInt(run.Seq, 10)}}}); err != nil {
+		if _, err := d.Journal.Write(context.WithoutCancel(ctx), batch); err != nil {
 			return false, err
 		}
 	}
@@ -183,4 +194,16 @@ func (d *Daemon) now() time.Time {
 		return d.Now()
 	}
 	return time.Now()
+}
+
+// postFailed is the notification of a review that the daemon could not post.
+func postFailed(repo, runID string, r reviewer.Report, cause error) (event.Event, error) {
+	if r.Repo == "" {
+		r.Repo, r.RunID = repo, runID // its report could not be read
+	}
+	ev, _, err := inbox.NewEvent(inbox.Notification{
+		Kind: inbox.KindPostFailed, Title: inbox.ReviewTitle(r, "not posted"), Body: cause.Error(), URL: inbox.PRURL(r),
+		Repo: r.Repo, PR: r.Number, RunID: r.RunID, Key: "post:" + runID,
+	}, inbox.Engine, time.Now())
+	return ev, err
 }

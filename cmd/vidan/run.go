@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,10 +17,12 @@ import (
 
 	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/github"
+	"github.com/stuparm/vidan/internal/inbox"
 	"github.com/stuparm/vidan/internal/journal"
 	"github.com/stuparm/vidan/internal/oneshot"
 	"github.com/stuparm/vidan/internal/poller"
 	"github.com/stuparm/vidan/internal/post"
+	"github.com/stuparm/vidan/internal/reviews"
 	"github.com/stuparm/vidan/internal/scheduler"
 )
 
@@ -120,14 +124,51 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 			Header: cfg.Review.CommentHeader, StateDir: stateDir, Log: log}
 		log.Info("reviews are posted as comments", "repos", strings.Join(posting, ","))
 	}
+	// Notifications: the notifier turns the facts recorded since its last
+	// pass (runs that ended, reviews posted) into notifications in the inbox.
+	// A first start begins at the journal's end, so the past never notifies.
+	if err := inbox.StartCursor(ctx, j); err != nil {
+		return err
+	}
+	if _, err := inbox.ClearDaemonNotes(ctx, j, time.Now()); err != nil {
+		return err
+	}
+	notifier := &inbox.Notifier{Journal: j, Log: log}
+	// notify adds what the daemon itself must tell; key, when set, makes it
+	// once per daemon run.
+	started := time.Now().UTC().Format(time.RFC3339Nano)
+	notify := func(n inbox.Notification, key string) {
+		if key != "" {
+			n.Key = "daemon:" + started + ":" + key
+		}
+		if _, _, err := inbox.Add(context.WithoutCancel(ctx), j, n, inbox.Engine, time.Now()); err != nil {
+			log.Error("a notification could not be added to the inbox", "kind", n.Kind, "err", err)
+		}
+	}
+	newerTold := false
 	// postPass posts the reviews due; it runs after every tick, also after
 	// a halt and when tracking failed, since it reads each pull request itself.
+	// The notifier runs after it, so that it sees the comments just posted.
 	postPass := func() {
-		if poster == nil || ctx.Err() != nil {
+		if poster != nil && ctx.Err() == nil {
+			if err := poster.Pass(ctx, me); err != nil && ctx.Err() == nil {
+				log.Error("posting pass failed", "err", err)
+				// A newer vidan (such as a newer vidan watch) rebuilt the
+				// review tables: posting stops until this daemon restarts.
+				if errors.Is(err, reviews.ErrNewer) && !newerTold {
+					newerTold = true
+					notify(inbox.Notification{Kind: inbox.KindVidan, Title: "restart vidan run: a newer vidan rebuilt the review tables",
+						Body: err.Error() + "\n\nReviews are not posted until vidan run restarts on the newer version."}, "")
+				}
+			}
+		}
+		if ctx.Err() != nil {
 			return
 		}
-		if err := poster.Pass(ctx, me); err != nil && ctx.Err() == nil {
-			log.Error("posting pass failed", "err", err)
+		if n, err := notifier.Pass(ctx, time.Now()); err != nil && ctx.Err() == nil {
+			log.Error("notification pass failed", "err", err)
+		} else if n > 0 {
+			log.Info("notifications added", "count", n)
 		}
 	}
 
@@ -197,6 +238,16 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 			return nil
 		}
 		res, err := sched.Tick(ctx, queueRules(cfg, me), me)
+		if res.Blocked != nil {
+			// Once per reason and daemon run: it is checked again every tick.
+			sum := sha256.Sum256([]byte(res.Blocked.Error()))
+			notify(inbox.Notification{Kind: inbox.KindReviewsBlocked, Title: "reviews blocked: " + res.Blocked.Error(),
+				Body: res.Blocked.Error() + "\n\nNo review starts until this is fixed; vidan checks again every tick."},
+				"blocked:"+hex.EncodeToString(sum[:8]))
+		}
+		if err == nil && sched.Halted() != nil {
+			err = sched.Halted() // the tick that halts returns no error
+		}
 		if res.Abandoned > 0 {
 			log.Warn("open review runs finished as abandoned", "runs", res.Abandoned)
 		}
@@ -213,6 +264,9 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		if errors.Is(err, scheduler.ErrHalted) {
 			log.Error("reviews halted: no review starts until vidan restarts; discovery and tracking go on", "err", err)
 			sched = nil
+			reason := strings.TrimPrefix(err.Error(), scheduler.ErrHalted.Error()+": ")
+			notify(inbox.Notification{Kind: inbox.KindReviewsHalted, Title: "reviews halted: " + reason,
+				Body: err.Error() + "\n\nNo review starts until vidan restarts; discovery and tracking go on."}, "halted")
 			return nil
 		}
 		return err

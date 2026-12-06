@@ -124,3 +124,11 @@ review:
   #   effort: xhigh
   #   max_budget_usd: 8
   #   timeout: 10m
+
+# How vidan watch shows the inbox (see docs/notifications.md). A symbol per
+# notification kind, for vidan's own kinds and for the kinds other tools add
+# with vidan notify: one character or emoji, at most two cells wide. A kind
+# without one shows ◆.
+notifications:
+  symbols:
+    ticket.answered: "👀"

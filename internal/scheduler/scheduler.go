@@ -380,7 +380,14 @@ type Result struct {
 	Run       *Run // the run started, if any
 	Status    string
 	Outcome   *Outcome // what the run ended with, when one ran
+	// Blocked says why no review can start until something is fixed, such
+	// as the CLI's login; nil when nothing blocks.
+	Blocked error
 }
+
+// Halted returns why the scheduler halted, nil while it runs. The tick that
+// halts it returns no error: check Halted after every Tick.
+func (s *Scheduler) Halted() error { return s.halted }
 
 // Tick starts the next run, if the plan has one, and runs the reviewer.
 //
@@ -437,6 +444,7 @@ func (s *Scheduler) Tick(ctx context.Context, rules queue.Rules, me string) (Res
 		case NotNow:
 			if p.Blocked { // nothing can be reviewed until this is fixed
 				s.log.Error("reviews blocked", "reason", errText(p.Err))
+				res.Blocked = errors.New(errText(p.Err))
 				return res, nil
 			}
 			s.log.Info("review not now", "pr", fmt.Sprintf("%s#%d", it.Repo, it.PR), "head", it.Head, "reason", errText(p.Err))
