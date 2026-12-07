@@ -23,6 +23,7 @@ const (
 	KindReviewsHalted  = "reviews.halted"  // the scheduler stopped starting reviews
 	KindReviewsBlocked = "reviews.blocked" // no review can start until something is fixed
 	KindVidan          = "vidan"           // about vidan itself, such as a restart it needs
+	KindSourcesFailing = "sources.failing" // a source's polls keep failing
 )
 
 // cursorKey is the journal cursor holding the seq up to which the notifier
@@ -323,7 +324,7 @@ func reviewBody(r reviewer.Report) string {
 }
 
 // ClearDaemonNotes clears the open notifications an earlier daemon added
-// about itself (halted, blocked, a restart it needed): a new daemon starts
+// about itself (halted, blocked, a restart it needed, a failing source): a new daemon starts
 // fresh, and says so again if the cause is still there. It returns how many
 // it cleared.
 func ClearDaemonNotes(ctx context.Context, j *journal.Journal, at time.Time) (int, error) {
@@ -337,7 +338,7 @@ func ClearDaemonNotes(ctx context.Context, j *journal.Journal, at time.Time) (in
 			continue
 		}
 		switch it.Kind {
-		case KindReviewsHalted, KindReviewsBlocked, KindVidan:
+		case KindReviewsHalted, KindReviewsBlocked, KindVidan, KindSourcesFailing:
 			d, err := DismissEvent(it.ID, "vidan run restarted", Engine, at)
 			if err != nil {
 				return 0, err

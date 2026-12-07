@@ -24,6 +24,7 @@ var DefaultSymbols = map[string]string{
 	inbox.KindReviewsHalted:  "⊘",
 	inbox.KindReviewsBlocked: "⊘",
 	inbox.KindVidan:          "!",
+	inbox.KindSourcesFailing: "✗",
 }
 
 // FallbackSymbol is the symbol of a kind with none of its own.

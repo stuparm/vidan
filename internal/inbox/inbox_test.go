@@ -246,11 +246,12 @@ func TestClearDaemonNotes(t *testing.T) {
 	halted, _, _ := Add(ctx, j, Notification{Kind: KindReviewsHalted, Title: "halted"}, Engine, at)
 	done, _, _ := Add(ctx, j, Notification{Kind: KindReviewDone, Title: "done", Repo: "acme/api", PR: 7}, Engine, at)
 	theirs, _, _ := Add(ctx, j, Notification{Kind: KindReviewsHalted, Title: "a tool's"}, User("me"), at)
-	if n, err := ClearDaemonNotes(ctx, j, at); err != nil || n != 1 {
+	failing, _, _ := Add(ctx, j, Notification{Kind: KindSourcesFailing, Title: "source alerts is failing"}, Engine, at)
+	if n, err := ClearDaemonNotes(ctx, j, at); err != nil || n != 2 {
 		t.Fatalf("cleared %d, %v", n, err)
 	}
 	items, _ := Load(ctx, j, false)
 	if len(items) != 2 || items[0].ID != theirs || items[1].ID != done {
-		t.Errorf("left %+v; want %s and %s, not %s", items, theirs, done, halted)
+		t.Errorf("left %+v; want %s and %s, not %s or %s", items, theirs, done, halted, failing)
 	}
 }
