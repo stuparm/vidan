@@ -18,12 +18,13 @@ import (
 	"strings"
 
 	"github.com/stuparm/vidan/internal/event"
+	"github.com/stuparm/vidan/internal/outbound"
 	"github.com/stuparm/vidan/internal/reviewer"
 )
 
 // DefaultHeader is the comment's first line when review.comment_header is
 // not set. {head} is the reviewed head, its first 10 characters.
-const DefaultHeader = "vidan review (automated) of {head}"
+const DefaultHeader = "automated review of {head}"
 
 // MaxBytes bounds a comment's body, under GitHub's 65,536 characters.
 const MaxBytes = 65_000
@@ -61,6 +62,9 @@ func ValidateHeader(tmpl string) error {
 		return fmt.Errorf("is %d characters long, over 120", len(tmpl))
 	case !headerText.MatchString(tmpl):
 		return errors.New("may hold only letters, digits, spaces, parentheses, hyphens and {head}")
+	}
+	if w, found := outbound.Forbidden(tmpl); found {
+		return fmt.Errorf("holds %q, which vidan never writes", w)
 	}
 	return nil
 }

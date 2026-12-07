@@ -204,3 +204,20 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+// TestWritePolicyRefusesBadRoots: a run whose checkout is not set must not
+// get a policy, as an empty root once meant every absolute path.
+func TestWritePolicyRefusesBadRoots(t *testing.T) {
+	f := newReviewFixture(t, "")
+	tools := Tools{Builtins: []string{"Read", "Grep", "Glob"}}
+	if _, _, err := writePolicy(f.in, tools, t.TempDir(), true); err != nil {
+		t.Fatalf("a prepared run: %v", err)
+	}
+	for name, checkout := range map[string]string{"empty": "", "relative": "checkout"} {
+		in := f.in
+		in.Run.Checkout = checkout
+		if _, _, err := writePolicy(in, tools, t.TempDir(), true); err == nil || !strings.Contains(err.Error(), "root") {
+			t.Errorf("%s checkout: %v, want a refusal of the root", name, err)
+		}
+	}
+}

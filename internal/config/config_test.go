@@ -296,7 +296,7 @@ func TestLoadSkipAuthors(t *testing.T) {
 func TestLoadCommentHeader(t *testing.T) {
 	base := "github:\n  repos:\n    acme/api:\n      discover: [\"q\"]\nreview:\n"
 	c, err := Load(writeConfig(t, base+"  window: 14d\n"))
-	if err != nil || c.Review.CommentHeader != "vidan review (automated) of {head}" {
+	if err != nil || c.Review.CommentHeader != "automated review of {head}" {
 		t.Errorf("default comment_header: %v, %q", err, c.Review.CommentHeader)
 	}
 	if c, err := Load(writeConfig(t, base+"  comment_header: automated review of {head}\n")); err != nil || c.Review.CommentHeader != "automated review of {head}" {

@@ -204,8 +204,10 @@ A skill can give it more ([skills.md](skills.md)):
   skill for a repository is what allows them.
 - **MCP tools.** The tools a skill asks for in `allowed-tools`, if
   `review.claude.allowed_tools` lists them, with ToolSearch to load them.
-  `review.claude.tool_args` lists every argument each may get; a call with any
-  other argument, or a value that does not match, is refused.
+  `review.claude.tool_args` lists every argument each may get, with a
+  regular expression its value must match (`match`), the exact string it
+  must be (`value`), or its JSON type; a call with any other argument, or a
+  value that does not fit, is refused.
 
 Before every tool call the CLI runs `vidan guard` (a PreToolUse hook, with
 the run's policy in `review/policy.json`). The guard only refuses:
@@ -392,8 +394,9 @@ when asked, or by the daemon for a repository with `review.post` (below).
   at once; two machines posting for one account are not covered.
 - The comment's first line is `review.comment_header`, a template with
   `{head}` (the head's first 10 characters): only letters, digits, spaces,
-  parentheses and hyphens, so it can carry no link or mention. Default
-  `vidan review (automated) of {head}`. Then the summary, the findings (with
+  parentheses and hyphens, so it can carry no link or mention, and never
+  vidan's own name. Default `automated review of {head}`. A comment that
+  would name vidan anywhere is not posted (a failed post, in the inbox). Then the summary, the findings (with
   links to their lines at the head), the sections, what was not checked, and
   how many findings were left out below `min_severity`. A comment is at most
   65,000 bytes; a longer one is cut at a line, and says so.

@@ -64,7 +64,7 @@ review:
   # reviews post, or the daemon with a repository's review.post): only
   # letters, digits, spaces, parentheses, hyphens and {head}, the head's
   # first 10 characters.
-  comment_header: "vidan review (automated) of {head}"
+  comment_header: "automated review of {head}"
   # How long a pull request may be idle (no push, ready for review or review
   # request) and still wait: days (14d) or a duration (36h). 14d when unset.
   window: 14d
@@ -108,8 +108,9 @@ review:
       EXAMPLE_ACCOUNT: me@example.com
     # The MCP tools a skill may ask for (its allowed-tools), by exact name: the
     # upper bound. Each needs the rules for its arguments: every argument it
-    # may get, with a regular expression the value must match in full, or the
-    # JSON type it must have. A call with any other argument is refused.
+    # may get, with a regular expression the value must match in full (match),
+    # the exact string it must be (value), or the JSON type it must have. A call
+    # with any other argument is refused.
     allowed_tools: [mcp__example__get_ticket]
     tool_args:
       mcp__example__get_ticket:

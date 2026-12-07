@@ -352,6 +352,11 @@ func writePolicy(in ReviewInput, tools Tools, dir string, withSkills bool) (guar
 	for _, sf := range tools.Scripts {
 		p.Scripts = append(p.Scripts, guard.Script{Path: filepath.Join(in.Run.Skills, sf.Skill, filepath.FromSlash(sf.Path)), SHA256: sf.SHA})
 	}
+	// The guard refuses every call under a policy that does not pass; say so
+	// before the session starts.
+	if err := p.Validate(); err != nil {
+		return guard.Policy{}, "", fmt.Errorf("the guard policy: %w", err)
+	}
 	b, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return guard.Policy{}, "", err

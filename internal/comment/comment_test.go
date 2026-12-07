@@ -18,7 +18,7 @@ func TestValidateHeader(t *testing.T) {
 	for _, bad := range []string{
 		"", "   ", "see http://x.example", "https:x", "www.x", "ping @team", "#12", "[x](y)", "![i](y)",
 		"<b>x</b>", "&#64;me", "*bold*", "a`b`", "line\nbreak", "{time}", "{head", "x/y", "a.b",
-		strings.Repeat("a", 121),
+		strings.Repeat("a", 121), "vidan review of {head}", "Review by VIDAN",
 	} {
 		if err := ValidateHeader(bad); err == nil {
 			t.Errorf("ValidateHeader(%q) accepted it", bad)

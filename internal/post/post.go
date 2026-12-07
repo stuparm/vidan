@@ -30,6 +30,7 @@ import (
 	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/github"
 	"github.com/stuparm/vidan/internal/journal"
+	"github.com/stuparm/vidan/internal/outbound"
 	"github.com/stuparm/vidan/internal/reviewer"
 	"github.com/stuparm/vidan/internal/reviews"
 )
@@ -96,6 +97,9 @@ func Review(ctx context.Context, gh GitHub, j *journal.Journal, req Request) (Ou
 	body, truncated, err := comment.Body(r, req.Header)
 	if err != nil {
 		return Outcome{}, err
+	}
+	if w, found := outbound.Forbidden(body); found {
+		return Outcome{}, &ForbiddenError{Word: w}
 	}
 	out := Outcome{Body: body, Truncated: truncated}
 
@@ -301,6 +305,10 @@ func Permanent(err error) bool {
 	if _, ok := github.RateLimitWait(err); ok {
 		return false
 	}
+	var fw *ForbiddenError
+	if errors.As(err, &fw) {
+		return true
+	}
 	var api *github.APIError
 	if errors.As(err, &api) {
 		switch api.Status {
@@ -309,6 +317,14 @@ func Permanent(err error) bool {
 		}
 	}
 	return false
+}
+
+// ForbiddenError is the refusal of a comment that would name vidan
+// (package outbound). It is permanent: the same review would name it again.
+type ForbiddenError struct{ Word string }
+
+func (e *ForbiddenError) Error() string {
+	return fmt.Sprintf("the comment holds %q, which vidan never writes", e.Word)
 }
 
 // errLocked is lock's answer when it must not wait and the lock is held.

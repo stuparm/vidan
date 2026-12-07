@@ -318,3 +318,16 @@ func TestLoginGiven(t *testing.T) {
 		t.Errorf("events = %+v", evs)
 	}
 }
+
+// TestNeverNamesVidan: a review whose text names vidan is never posted, and
+// the refusal is permanent (the daemon tells of it instead of retrying).
+func TestNeverNamesVidan(t *testing.T) {
+	j, req := setup(t)
+	gh := openPR()
+	req.Report.Summary = "Checked with the run's VIDAN_CONTEXT files."
+	out, err := Review(context.Background(), gh, j, req)
+	var fw *ForbiddenError
+	if !errors.As(err, &fw) || !Permanent(err) || gh.created != 0 || out.Status != "" {
+		t.Errorf("Review = %+v, %v, created %d; want a permanent refusal and no comment", out, err, gh.created)
+	}
+}
