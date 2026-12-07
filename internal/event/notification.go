@@ -27,6 +27,11 @@ type NotificationCreated struct {
 	URL   string `json:"url,omitempty"` // where the notification leads, http(s)
 	// From names the tool that added it through vidan notify.
 	From string `json:"from,omitempty"`
+	// Pipeline and Group name the pipeline and the group of items a
+	// pipeline's notification is about: a newer one of the same pipeline
+	// and group replaces it.
+	Pipeline string `json:"pipeline,omitempty"`
+	Group    string `json:"group,omitempty"`
 }
 
 // NotificationDismissed is the payload of TypeNotificationDismissed.

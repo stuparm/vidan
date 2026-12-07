@@ -75,6 +75,10 @@ type Subject struct {
 	ActionID   string `json:"action_id,omitempty"`
 	// Notification is the ID of a notification in vidan's inbox.
 	Notification string `json:"notification,omitempty"`
+	// Job is the ID of a pipeline's job (JobID).
+	Job string `json:"job,omitempty"`
+	// Item is a source's item (ItemRef).
+	Item string `json:"item,omitempty"`
 }
 
 // Event is one fact in the journal.

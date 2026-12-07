@@ -14,7 +14,10 @@ func SchemaVersion(t Type) int {
 		TypeHeadChanged, TypeMergeabilityChanged, TypeCIChanged,
 		TypeFindingReported, TypeSectionReported,
 		TypeCommentPosted,
-		TypeNotificationCreated, TypeNotificationDismissed:
+		TypeNotificationCreated, TypeNotificationDismissed,
+		TypeItemSeen, TypeItemChanged, TypeItemGone,
+		TypeJobQueued, TypeJobSkipped, TypeJobStarted, TypeJobFinished,
+		TypeStageFinished, TypeDeliveryStarted, TypeDeliveryFinished:
 		return 1
 	case TypeReviewSubmitted:
 		return 2 // 2: on_behalf_of

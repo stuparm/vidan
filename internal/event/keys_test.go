@@ -62,8 +62,9 @@ func TestKeySpacesDoNotOverlap(t *testing.T) {
 		DerivedKey("X", Subject{}),
 		TimerKey("X", "X", time.Unix(0, 0)),
 		TriggerKey(TriggerSource("X"), "X"),
+		ItemKey("X", "X", 1),
 	}
-	prefixes := []string{"gh:", "d:", "timer:", "trigger:"}
+	prefixes := []string{"gh:", "d:", "timer:", "trigger:", "seq:"}
 	for i, key := range keys {
 		for j, prefix := range prefixes {
 			has := strings.HasPrefix(key, prefix)

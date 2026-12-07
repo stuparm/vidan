@@ -54,7 +54,7 @@ func runQueue(ctx context.Context, args []string, out io.Writer) error {
 	if !ok {
 		return errors.New("the journal does not yet say which GitHub account vidan watches as: run `vidan run` first")
 	}
-	evs, err := j.Read(ctx, journal.Query{ExcludeTypes: event.ReportTypes})
+	evs, err := j.Read(ctx, journal.Query{ExcludeTypes: event.ReviewLaneSkips})
 	if err != nil {
 		return err
 	}

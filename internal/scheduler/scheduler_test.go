@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -624,5 +625,43 @@ func BenchmarkCompute(b *testing.B) {
 		if _, err := Compute(q, r.events, s, at(90)); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// TestTickIgnoresPipelineEvents: events of sources and pipelines, an open
+// job among them, change neither the plan nor what a tick abandons.
+func TestTickIgnoresPipelineEvents(t *testing.T) {
+	f := newFixture(t, Budget{Count: Unlimited}, Noop{})
+	f.pr(1, "a", 0)
+	settings := Settings{Budget: Budget{Count: Unlimited}, Quiet: 30 * time.Minute, Reviewer: "noop"}
+	before, err := Load(context.Background(), f.j, f.rules, "me", settings, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := event.JobID(at(50), "team-alerts", "g")
+	item := event.Subject{Item: event.ItemRef("alerts", "k1")}
+	add := func(ty event.Type, key string, subject event.Subject, src event.Source, data any) {
+		t.Helper()
+		b, _ := json.Marshal(data)
+		if _, err := f.j.Append(context.Background(), event.Event{DedupKey: key, Type: ty, SchemaVersion: event.SchemaVersion(ty),
+			OccurredAt: at(50), Subject: subject, Source: src, Actor: "vidan", Agent: event.AgentVidan, Data: b}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(event.TypeItemSeen, event.ItemKey("alerts", "k1", 1), item, event.TriggerSource("alerts"), event.Item{Source: "alerts", Key: "k1", N: 1, Group: "g", Title: "t", OccurredAt: at(50)})
+	add(event.TypeJobQueued, event.JobKey(job, 1), event.Subject{Job: job}, event.SourceEngine, event.JobQueued{N: 1, Pipeline: "team-alerts", Group: "g", Kind: event.JobTriage})
+	add(event.TypeJobStarted, event.JobKey(job, 2), event.Subject{Job: job}, event.SourceEngine, event.JobStarted{N: 2, Pipeline: "team-alerts", Group: "g", Kind: event.JobTriage, Attempt: 1})
+	add(event.TypeDeliveryStarted, event.JobKey(job, 3), event.Subject{Job: job}, event.SourceEngine, event.DeliveryStarted{N: 3, Kind: event.DeliverReport, Mode: event.DeliverySkill, Level: event.LevelDry, Attempt: 1})
+
+	after, err := Load(context.Background(), f.j, f.rules, "me", settings, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("pipeline events changed the plan:\nbefore %+v\nafter  %+v", before, after)
+	}
+	res := f.tick()
+	if res.Abandoned != 0 || res.Run == nil || res.Run.PR != 1 {
+		t.Errorf("tick = %+v; want nothing abandoned (an open job is not a run) and #1 reviewed", res)
 	}
 }

@@ -362,7 +362,7 @@ func (s *Scheduler) Settings() Settings { return s.settings }
 // Load reads the journal and computes the plan. me is the login of the account
 // vidan watches GitHub as.
 func Load(ctx context.Context, j *journal.Journal, rules queue.Rules, me string, s Settings, now time.Time) (Plan, error) {
-	evs, err := j.Read(ctx, journal.Query{ExcludeTypes: event.ReportTypes})
+	evs, err := j.Read(ctx, journal.Query{ExcludeTypes: event.ReviewLaneSkips})
 	if err != nil {
 		return Plan{}, err
 	}

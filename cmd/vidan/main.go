@@ -188,6 +188,12 @@ func subjectString(s event.Subject) string {
 	if s.Notification != "" {
 		parts = append(parts, "notification="+s.Notification)
 	}
+	if s.Job != "" {
+		parts = append(parts, "job="+s.Job)
+	}
+	if s.Item != "" {
+		parts = append(parts, "item="+strconv.Quote(s.Item))
+	}
 	if len(parts) == 0 {
 		return "-"
 	}

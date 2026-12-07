@@ -44,6 +44,14 @@ func DerivedKey(t Type, s Subject, parts ...string) string {
 		write("notification")
 		write(s.Notification)
 	}
+	if s.Job != "" {
+		write("job")
+		write(s.Job)
+	}
+	if s.Item != "" {
+		write("item")
+		write(s.Item)
+	}
 	for _, p := range parts {
 		write(p)
 	}
