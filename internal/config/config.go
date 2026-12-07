@@ -28,6 +28,15 @@ type Config struct {
 	GitHub        GitHub        `yaml:"github"`
 	Review        Review        `yaml:"review"`
 	Notifications Notifications `yaml:"notifications"`
+	// Sources are the executables vidan polls for items, by name
+	// (pipelines.go).
+	Sources map[string]Source `yaml:"sources"`
+	// Pipelines say what vidan does with the items, in order: an item goes
+	// to the first pipeline that matches it.
+	Pipelines []Pipeline `yaml:"pipelines"`
+	// MaxConcurrentRuns caps the pipelines' sessions running at once.
+	// Default 2.
+	MaxConcurrentRuns int `yaml:"max_concurrent_runs"`
 }
 
 // Notifications configures how vidan watch shows the inbox.
@@ -233,6 +242,9 @@ type Repo struct {
 	// origin is this repository. "~/" is expanded, a relative path is
 	// relative to the configuration file, and Load stores it absolute.
 	LocalDir string `yaml:"local_dir"`
+	// Base is the repository's base branch, such as main: what a pipeline's
+	// investigation reads. Required for a repository a pipeline lists.
+	Base string `yaml:"base"`
 }
 
 // RepoReview configures the review queue for one repository.
@@ -440,6 +452,10 @@ func Load(path string) (Config, error) {
 			*p = abs
 		}
 	}
+	if err := c.resolvePipelinePaths(base); err != nil {
+		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	c.pipelineDefaults()
 	if err := c.validate(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
 	}
@@ -507,6 +523,7 @@ func (c Config) validate() error {
 		errs = append(errs, c.Review.Claude.validate()...)
 	}
 	errs = append(errs, c.Notifications.validate()...)
+	errs = append(errs, c.validatePipelines()...)
 	return errors.Join(errs...)
 }
 

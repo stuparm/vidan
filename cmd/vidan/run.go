@@ -104,6 +104,10 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 	if !cfg.GitHub.Reviewed() {
 		log.Warn("no repository has a review section: the review queue stays empty")
 	}
+	if len(cfg.Pipelines) > 0 {
+		// Configured and checked, but not run yet: no source is polled.
+		log.Warn("pipelines are configured, but this build of vidan does not run them yet", "pipelines", len(cfg.Pipelines))
+	}
 	for _, name := range cfg.GitHub.RepoNames() {
 		if set, ok := sets[name]; ok {
 			log.Info("review skills", "repo", name, "skills", strings.Join(cfg.GitHub.Repos[name].Review.Skills, ","),
