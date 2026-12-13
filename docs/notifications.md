@@ -62,6 +62,16 @@ Pasted text is dropped, never read as keys: clearing cannot be undone.
 | `reviews.halted` | ⊘ | too many reviews failed in a row: none starts until vidan restarts |
 | `reviews.blocked` | ⊘ | no review can start until something is fixed, such as the CLI's login |
 | `vidan` | ! | vidan itself needs something, such as a restart |
+| `vidan.error` | ! | vidan logged an error: something in vidan itself went wrong (one line per message until you clear it) |
+| `github.unreachable` | ✗ | GitHub has not answered for 15 minutes, this machine awake; links GitHub's status page and clears itself when GitHub answers |
+| `sources.failing` | ✗ | a pipeline's source failed 5 polls in a row; clears itself when the source answers |
+
+No network is not vidan's error. A laptop asleep with its lid closed wakes for a few seconds now and
+then, without a network, and a pass that runs then gets no answer. A GitHub request that got no
+answer at all (no DNS, no connection, a timeout) is logged as a warning, not a `vidan.error`, and a
+review waiting to be posted waits for the next pass without spending an attempt. Failures far apart
+(the machine slept in between) start the count again, so only an outage of the machine awake adds
+`github.unreachable` or `sources.failing`. An answer with an HTTP error status is still an error.
 
 The inbox keeps one line per pull request: a review that went through clears that pull request's
 older review notifications, and a failure its older failures. A run stopped with Ctrl-C, or left
@@ -70,7 +80,8 @@ review`, `vidan reviews post`) never notify: you saw them.
 
 The daemon starts notifying from the moment it first runs this version: earlier reviews do not
 flood the inbox. When it starts, it clears what an earlier run said about itself (halted, blocked,
-a restart it needed), and says it again if the cause is still there.
+a restart it needed, a failing source, GitHub unreachable), and says it again if the cause is still
+there.
 
 ## Other tools: vidan notify
 

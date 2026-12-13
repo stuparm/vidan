@@ -149,6 +149,12 @@ func (d *Daemon) passRepo(ctx context.Context, repo, login string) (stop bool, e
 				d.Log.Warn("posting waits for a GitHub rate limit", "pr", pr, "run", run.RunID, "wait", wait.String())
 				return true, nil
 			}
+			if github.Unreachable(err) {
+				// No network, as when the machine wakes from sleep: no
+				// attempt is spent, and the next pass tries again.
+				d.Log.Warn("posting waits: GitHub did not answer", "pr", pr, "run", run.RunID, "err", err)
+				return true, nil
+			}
 			if d.attempts == nil {
 				d.attempts = map[string]int{}
 			}

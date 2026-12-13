@@ -37,7 +37,7 @@ import (
 // and its worktree removed) and then vidan; a second one kills it at once.
 func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
-	once := flags.Bool("once", false, "run one discovery pass, one tracking pass and one review tick, then exit")
+	once := flags.Bool("once", false, "run one discovery pass, one tracking pass and one review tick, poll each source once (no pipeline job), then exit")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -91,6 +91,9 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		return err
 	}
 	defer j.Close()
+	// From here on, every error the daemon logs is also a vidan.error
+	// notification: something in vidan itself went wrong.
+	log = slog.New(inbox.NewErrorHandler(log.Handler(), j))
 
 	var repos []poller.Repo
 	for _, name := range cfg.GitHub.RepoNames() {
@@ -103,10 +106,6 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		"discover_every", cfg.GitHub.DiscoverEvery.String(), "track_every", cfg.GitHub.TrackEvery.String())
 	if !cfg.GitHub.Reviewed() {
 		log.Warn("no repository has a review section: the review queue stays empty")
-	}
-	if len(cfg.Pipelines) > 0 {
-		// Configured and checked, but not run yet: no source is polled.
-		log.Warn("pipelines are configured, but this build of vidan does not run them yet", "pipelines", len(cfg.Pipelines))
 	}
 	for _, name := range cfg.GitHub.RepoNames() {
 		if set, ok := sets[name]; ok {
@@ -276,10 +275,21 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		return err
 	}
 
+	// The pipeline lane starts after the last setup that can fail, and is
+	// waited for before the journal closes (defers run last first).
+	waitPipelines, err := startPipelines(ctx, cfg, j, stateDir, token, log, *once)
+	if err != nil && !*once {
+		return err
+	}
+	defer waitPipelines()
+
 	if *once {
 		// One pass each, for cron or a manual check: a failed pass is the
 		// command's error, and main reports it.
 		var errs []error
+		if err != nil {
+			errs = append(errs, err) // a source poll
+		}
 		if err := recordViewer(); err != nil {
 			errs = append(errs, err)
 		}
@@ -306,6 +316,11 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		log.Info("vidan stopped")
 		return nil
 	}
+	// A pass that got no answer from GitHub is a warning, not vidan's error:
+	// a laptop asleep wakes now and then without a network. Only an outage
+	// of the machine awake is told, and cleared when GitHub answers.
+	outage := &poller.Outage{Journal: j, Log: log,
+		Gap: min(time.Duration(cfg.GitHub.DiscoverEvery), time.Duration(cfg.GitHub.TrackEvery)) + 4*time.Minute}
 	// Discovery runs first, so that the first tracking pass already reads
 	// the pull requests it finds.
 	nextDiscover, nextTrack := time.Now(), time.Now()
@@ -319,8 +334,9 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 				return stopped()
 			}
 			if err != nil {
-				log.Error("discovery pass failed", "found", res.Found, "new", res.New, "err", err)
+				logFailedPass(log, outage.Pass(ctx, poller.DiscoveryPass, err, time.Now()), "discovery pass failed", "found", res.Found, "new", res.New, "err", err)
 			} else {
+				outage.Pass(ctx, poller.DiscoveryPass, nil, time.Now())
 				log.Info("discovery pass", "found", res.Found, "new", res.New)
 			}
 			nextDiscover = time.Now().Add(delay(cfg.GitHub.DiscoverEvery, err))
@@ -331,8 +347,9 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 				return stopped()
 			}
 			if err != nil {
-				log.Error("tracking pass failed", "tracked", res.Tracked, "events", res.Events, "err", err)
+				logFailedPass(log, outage.Pass(ctx, poller.TrackingPass, err, time.Now()), "tracking pass failed", "tracked", res.Tracked, "events", res.Events, "err", err)
 			} else {
+				outage.Pass(ctx, poller.TrackingPass, nil, time.Now())
 				logTracking(log, res)
 			}
 			nextTrack = time.Now().Add(delay(cfg.GitHub.TrackEvery, err))
@@ -364,6 +381,17 @@ func delay(every time.Duration, err error) time.Duration {
 		return wait
 	}
 	return every
+}
+
+// logFailedPass logs a discovery or tracking pass that failed: a warning
+// when GitHub did not answer (noAnswer, from poller.Outage.Pass), an error
+// otherwise, which is also a vidan.error notification.
+func logFailedPass(log *slog.Logger, noAnswer bool, msg string, attrs ...any) {
+	if noAnswer {
+		log.Warn(msg+": GitHub did not answer", attrs...)
+		return
+	}
+	log.Error(msg, attrs...)
 }
 
 func logTracking(log *slog.Logger, res poller.TrackResult) {

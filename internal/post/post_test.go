@@ -26,9 +26,13 @@ type fakeGitHub struct {
 	comments []github.IssueComment
 	created  int
 	failPost error
+	failRead error // reading the pull request fails
 }
 
 func (f *fakeGitHub) PullRequest(context.Context, string, int) (github.PullRequest, error) {
+	if f.failRead != nil {
+		return github.PullRequest{}, f.failRead
+	}
 	return f.pr, nil
 }
 func (f *fakeGitHub) Viewer(context.Context) (github.Viewer, error) {

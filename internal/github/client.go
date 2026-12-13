@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -198,14 +199,14 @@ func (c *Client) do(ctx context.Context, method, path string, params url.Values,
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("github: %s %s: %w", method, path, err)
+		return nil, fmt.Errorf("github: %s %s: %w", method, path, noAnswer(err))
 	}
 	defer resp.Body.Close()
 	c.clock.observe(resp.Header)
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {
-		return nil, fmt.Errorf("github: %s %s: read body: %w", method, path, err)
+		return nil, fmt.Errorf("github: %s %s: read body: %w", method, path, noAnswer(err))
 	}
 	created := method == http.MethodPost && resp.StatusCode == http.StatusCreated
 	if resp.StatusCode != http.StatusOK && !created {
@@ -240,6 +241,57 @@ func RateLimitWait(err error) (time.Duration, bool) {
 		return rl.Wait, true
 	}
 	return 0, false
+}
+
+// NoAnswerError means GitHub did not answer a request: the DNS lookup, the
+// connection or reading the response failed or timed out, as when the
+// machine is offline or wakes from sleep without a network. Its message is
+// the underlying error's.
+type NoAnswerError struct {
+	Err error
+}
+
+func (e *NoAnswerError) Error() string { return e.Err.Error() }
+func (e *NoAnswerError) Unwrap() error { return e.Err }
+
+// noAnswer wraps err, from sending a request or reading its response, in a
+// NoAnswerError when it is a network failure. A canceled context is not one,
+// nor a certificate that fails verification: no network fixes that.
+func noAnswer(err error) error {
+	inner := err
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		inner = ue.Err // a url.Error is itself a net.Error
+	}
+	var ne net.Error
+	network := errors.As(inner, &ne) || errors.Is(inner, io.EOF) || errors.Is(inner, io.ErrUnexpectedEOF)
+	if !network || errors.Is(inner, context.Canceled) {
+		return err
+	}
+	return &NoAnswerError{Err: err}
+}
+
+// Unreachable reports whether err is GitHub not answering at all: every error
+// joined in it is a NoAnswerError. An error with an HTTP status (GitHub
+// answered) or any other failure in it makes it false.
+func Unreachable(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case *NoAnswerError:
+		return true
+	case interface{ Unwrap() []error }:
+		errs := e.Unwrap()
+		for _, x := range errs {
+			if !Unreachable(x) {
+				return false
+			}
+		}
+		return len(errs) > 0
+	case interface{ Unwrap() error }:
+		return Unreachable(e.Unwrap())
+	}
+	return false
 }
 
 // responseError tells rate limits apart from other failures. GitHub answers

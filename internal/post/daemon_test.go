@@ -210,6 +210,41 @@ func TestPassRateLimit(t *testing.T) {
 	}
 }
 
+func TestPassNoAnswerSpendsNoAttempt(t *testing.T) {
+	ctx := context.Background()
+	noAnswer := fmt.Errorf("github: GET /x: %w", &github.NoAnswerError{Err: errors.New("dial tcp: lookup api.github.com: no such host")})
+	for name, fail := range map[string]func(*countingGitHub, error){
+		"read": func(gh *countingGitHub, err error) { gh.failRead = err },
+		"post": func(gh *countingGitHub, err error) { gh.failPost = err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, gh, _ := testDaemon(t)
+			if err := StartCursors(ctx, d.Journal, d.Repos, d.Repos); err != nil {
+				t.Fatal(err)
+			}
+			start := cursor(t, d.Journal, "acme/api")
+			recordRun(t, d.Journal, "r", head, event.SourceEngine, event.RunSucceeded)
+			// A night without a network: more passes than attempts.
+			fail(gh, noAnswer)
+			for i := 1; i <= 2*maxAttempts; i++ {
+				if err := d.Pass(ctx, "me"); err != nil {
+					t.Fatal(err)
+				}
+				if cursor(t, d.Journal, "acme/api") != start {
+					t.Fatalf("pass %d settled the run", i)
+				}
+			}
+			fail(gh, nil)
+			if err := d.Pass(ctx, "me"); err != nil || gh.created != 1 {
+				t.Errorf("once GitHub answers: %v, created %d", err, gh.created)
+			}
+			if items := notifications(t, d.Journal); len(items) != 0 {
+				t.Errorf("notifications: %+v", items)
+			}
+		})
+	}
+}
+
 func TestPassFailures(t *testing.T) {
 	ctx := context.Background()
 	for name, tc := range map[string]struct {
