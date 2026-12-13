@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/stuparm/vidan/internal/claude"
@@ -15,6 +13,7 @@ import (
 	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/guard"
 	"github.com/stuparm/vidan/internal/reviewer"
+	"github.com/stuparm/vidan/internal/session"
 	"github.com/stuparm/vidan/internal/skillset"
 )
 
@@ -72,82 +71,31 @@ func bugPass(ctx context.Context, in ReviewInput, dir string, timeout time.Durat
 		Repo: in.Repo, Number: in.PR.Number, Kind: in.Target.Kind, HeadSHA: in.PR.Head.SHA,
 		MergeBase: in.Run.MergeBase, ReviewAt: in.Target.At, Context: in.Run.Context, Checkout: in.Run.Checkout,
 	})
-	instructions := filepath.Join(dir, "instructions.md")
-	for name, content := range map[string][]byte{
-		"instructions.md": []byte(reviewer.RecallInstructions(in.BugPass.Rules)),
-		"prompt.md":       []byte(prompt),
-		"schema.json":     schema,
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
-			return nil, bp, err
-		}
-	}
-	events, err := os.OpenFile(filepath.Join(dir, "events.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, bp, err
-	}
-	defer events.Close()
-
-	tools := Tools{Builtins: bugPassTools}
-	policy, settings, err := writePolicy(in, tools, dir, false)
-	if err != nil {
-		return nil, bp, err
-	}
 	cl := in.Claude
-	// No configured variables and no VIDAN_ ones: the pass runs no script.
-	extra := map[string]string{
-		"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
-		"GIT_CONFIG_GLOBAL":                    "/dev/null",
-		"GIT_CONFIG_NOSYSTEM":                  "1",
-		"GIT_TERMINAL_PROMPT":                  "0",
-		"TMPDIR":                               in.Run.Tmp,
-		"SHELL":                                "/bin/zsh",
-		"ZDOTDIR":                              in.Run.Zdot,
-	}
-	args := []string{
-		"-p", prompt,
-		"--append-system-prompt-file", instructions,
-		"--add-dir", in.Run.Checkout,
-		"--restricted",
-		"--tools", strings.Join(tools.Builtins, ","),
-		"--allowedTools", strings.Join(tools.Builtins, " "),
-		"--settings", settings,
-		"--strict-mcp-config",
-		"--disable-slash-commands",
-		"--permission-mode", "dontAsk", "--permission-prompts", "none",
-		"--output-format", "stream-json", "--verbose",
-		"--json-schema", string(schema),
-		"--no-session-persistence",
-		"--max-budget-usd", strconv.FormatFloat(cfg.MaxBudgetUSD, 'f', -1, 64),
-		"--model", cl.Model,
-	}
-	if cfg.Effort != "" {
-		args = append(args, "--effort", cfg.Effort)
-	}
-	inv := claude.Invocation{
-		Bin: cl.Bin, Dir: in.Run.Context, Env: claude.Env(cl.ConfigDir, extra), Args: args,
-		Timeout:      timeout,
-		Events:       events,
-		CheckInit:    checkInit(in.CLIVersion, tools.Builtins),
-		OnToolResult: func(tr claude.ToolResult) error { return audit(policy.Log, tr) },
+	spec := session.Spec{
+		Bin: cl.Bin, ConfigDir: cl.ConfigDir, Model: cl.Model, Effort: cfg.Effort, MaxBudgetUSD: cfg.MaxBudgetUSD, Timeout: timeout,
+		CLIVersion: in.CLIVersion, Guard: in.Guard,
+		Dir: dir, Cwd: in.Run.Context, Tmp: in.Run.Tmp, Zdot: in.Run.Zdot,
+		Prompt: prompt, Instructions: reviewer.RecallInstructions(in.BugPass.Rules), Schema: schema,
+		// No configured variables and no VIDAN_ ones: the pass runs no script.
+		AddDirs: []string{in.Run.Checkout}, Policy: policy(in.Run, Tools{Builtins: bugPassTools}, false),
 	}
 	if in.Progress != nil {
 		fmt.Fprintln(in.Progress, "bug pass")
-		inv.OnToolUse = progress(in.Progress, in.Run)
+		spec.Progress = session.Progress(in.Progress, in.Run.Checkout, in.Run.Context, in.Run.Skills)
 	}
-	started := time.Now()
-	_, res, runErr := claude.Run(ctx, inv)
-	bp.DurationMS = time.Since(started).Milliseconds()
+	res, runErr := session.Run(ctx, spec)
+	bp.DurationMS = res.DurationMS
 	bp.Turns, bp.CostUSD = res.NumTurns, res.TotalCostUSD
 	u := res.Usage
 	bp.Tokens = event.Tokens{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens}
 	if runErr != nil {
-		kind := cliKind(runErr)
+		kind, _ := session.KindOf(runErr)
 		bp.Status, bp.Error = kind, runErr.Error()
 		if kind == event.ErrorBudget || kind == event.ErrorTimeout {
 			return nil, bp, nil
 		}
-		return nil, bp, withKind(kind, fmt.Errorf("the bug pass: %w", runErr))
+		return nil, bp, session.WithKind(kind, fmt.Errorf("the bug pass: %w", runErr))
 	}
 	if len(res.StructuredOutput) == 0 || string(res.StructuredOutput) == "null" {
 		bp.Status, bp.Error = event.ErrorNoOutput, claude.ErrNoStructuredOutput.Error()

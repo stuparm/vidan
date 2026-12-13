@@ -96,7 +96,7 @@ func TestFoldMissResetsWhenBack(t *testing.T) {
 	})
 }
 
-// TestFoldVersions: A → B → A → B is four events with four keys (R43): a
+// TestFoldVersions: A → B → A → B is four events with four keys: a
 // key of (type, version, generation) would drop the last two.
 func TestFoldVersions(t *testing.T) {
 	evs := runSteps(t, NewState("alerts"), []step{

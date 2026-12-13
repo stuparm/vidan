@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -144,5 +148,42 @@ func TestRunAudit(t *testing.T) {
 	}
 	if time.Since(start) > 10*time.Second {
 		t.Errorf("the audit did not stop the run promptly: %s", time.Since(start))
+	}
+}
+
+// TestRunKillsTree: a CLI that ignores SIGINT is killed after the grace,
+// and so is what it started, in a session of its own as the CLI starts
+// Bash commands (perl's setsid), and that process's own child.
+func TestRunKillsTree(t *testing.T) {
+	old := grace
+	grace = 300 * time.Millisecond
+	t.Cleanup(func() { grace = old })
+	pids := filepath.Join(t.TempDir(), "pids")
+	bin := fakeCLI(t, `trap '' INT
+perl -e 'use POSIX; POSIX::setsid(); $SIG{INT}="IGNORE"; my $c = fork(); if ($c == 0) { $SIG{INT}="IGNORE"; sleep 60; exit } open(my $f, ">", "`+pids+`"); print $f "$$ $c\n"; close $f; sleep 60' >/dev/null 2>&1 &
+sleep 60
+`)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(700*time.Millisecond, cancel)
+	if _, _, err := Run(ctx, Invocation{Bin: bin, Dir: t.TempDir(), Env: Env("/c", nil), Timeout: time.Minute}); !errors.Is(err, ErrStopped) {
+		t.Errorf("Run = %v, want stopped", err)
+	}
+	b, err := os.ReadFile(pids)
+	if err != nil {
+		t.Fatalf("the fake started nothing: %v", err)
+	}
+	for _, f := range strings.Fields(string(b)) {
+		pid, _ := strconv.Atoi(f)
+		gone := false
+		for i := 0; i < 40 && !gone; i++ { // a killed process is reaped by launchd shortly after
+			gone = syscall.Kill(pid, 0) == syscall.ESRCH
+			if !gone {
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		if !gone {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Errorf("process %d outlived the run", pid)
+		}
 	}
 }

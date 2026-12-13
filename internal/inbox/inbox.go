@@ -57,6 +57,9 @@ type Notification struct {
 	Repo  string
 	PR    int
 	RunID string
+
+	// Pipeline and Group say which group of a pipeline's items it is about.
+	Pipeline, Group string
 }
 
 // Producer says who adds or dismisses: the journal's source, actor and
@@ -145,7 +148,7 @@ func (n Notification) payload() (event.NotificationCreated, error) {
 	if err := errors.Join(errs...); err != nil {
 		return event.NotificationCreated{}, fmt.Errorf("notification: %w", err)
 	}
-	return event.NotificationCreated{Kind: kind, Title: title, Body: body, URL: n.URL, From: n.From}, nil
+	return event.NotificationCreated{Kind: kind, Title: title, Body: body, URL: n.URL, From: n.From, Pipeline: n.Pipeline, Group: n.Group}, nil
 }
 
 // CheckURL accepts an absolute http or https URL with a host.
@@ -209,6 +212,8 @@ type Item struct {
 	PR    int
 	RunID string
 
+	Pipeline, Group string
+
 	At     time.Time // when it was added
 	Source event.Source
 	Actor  string
@@ -251,7 +256,7 @@ func load(ctx context.Context, tx *sql.Tx, all bool) ([]Item, error) {
 			}
 			it := &Item{
 				ID: id, Seq: e.Seq, Kind: c.Kind, Title: c.Title, Body: c.Body, URL: c.URL, From: c.From,
-				Repo: e.Subject.Repo, PR: e.Subject.PR, RunID: e.Subject.RunID,
+				Repo: e.Subject.Repo, PR: e.Subject.PR, RunID: e.Subject.RunID, Pipeline: c.Pipeline, Group: c.Group,
 				At: e.OccurredAt, Source: e.Source, Actor: e.Actor,
 			}
 			byID[id] = it

@@ -62,6 +62,8 @@ type Result struct {
 	Previous time.Time
 	// Events are the item events of the poll.
 	Events []event.Event
+	// N is the number of each answered item's last event, counting Events.
+	N      map[string]int
 	Stderr string
 }
 
@@ -76,14 +78,20 @@ type Runner struct {
 	Log      *slog.Logger
 	// Now replaces time.Now, for tests.
 	Now func() time.Time
-	// Decide, when set, adds events to the batch of a successful poll, such
-	// as a pipeline's decisions on the items the poll records. r.Events are
-	// the item events about to be written with them.
-	Decide func(ctx context.Context, r Result) ([]event.Event, error)
+	// Decide, when set, adds events and cursors to the batch of a successful
+	// poll, such as a pipeline's decisions on the items the poll records.
+	// r.Events are the item events about to be written with them. An error
+	// fails the poll: nothing is written.
+	Decide func(ctx context.Context, r Result) (journal.Batch, error)
+	// Recorded, when set, is told which events the poll's batch inserted,
+	// once it is written: the journal drops an event whose dedup key it
+	// holds, silently.
+	Recorded func(inserted []event.Event)
 
 	state     *State // nil until loaded, and again after a write went wrong
 	fails     int
 	firstFail time.Time
+	lastFail  time.Time
 	noteID    string
 	problems  string // the last answer's problems, logged when they change
 
@@ -162,7 +170,7 @@ func (r *Runner) Poll(ctx context.Context) (res Result, err error) {
 	if err != nil {
 		return res, err
 	}
-	res.Events = changes.Events
+	res.Events, res.N = changes.Events, changes.N
 	if err := r.saveData(changes.Data); err != nil {
 		return res, err
 	}
@@ -176,7 +184,8 @@ func (r *Runner) Poll(ctx context.Context) (res Result, err error) {
 		if err != nil {
 			return res, err
 		}
-		batch.Events = append(batch.Events, more...)
+		batch.Events = append(batch.Events, more.Events...)
+		batch.Cursors = append(batch.Cursors, more.Cursors...)
 	}
 
 	// Once the poll is done, it is recorded even if ctx ends meanwhile, so
@@ -185,6 +194,9 @@ func (r *Runner) Poll(ctx context.Context) (res Result, err error) {
 	if err != nil {
 		r.state = nil // the batch may have committed: read the journal again
 		return res, fmt.Errorf("source %s: record the poll: %w", r.Name, err)
+	}
+	if r.Recorded != nil {
+		r.Recorded(inserted)
 	}
 	if missing := notInserted(changes.Events, inserted); missing != "" {
 		// Another writer recorded this item's event: the state is behind.
@@ -285,11 +297,18 @@ func notInserted(want, inserted []event.Event) string {
 }
 
 // failed counts a failed poll and, at the FailingAfter-th in a row, adds a
-// notification for this run of failures.
+// notification for this run of failures. A failure long after the previous
+// one starts a new run: the machine slept in between (a laptop asleep wakes
+// now and then without a network), or the daemon was stopped.
 func (r *Runner) failed(ctx context.Context, err error, stderr string) {
+	now := r.now().Round(0) // the wall clock: the monotonic one stops while the machine sleeps
+	if r.fails > 0 && now.Sub(r.lastFail) > r.awakeGap() {
+		r.fails = 0
+	}
+	r.lastFail = now
 	r.fails++
 	if r.fails == 1 {
-		r.firstFail = r.now().UTC()
+		r.firstFail = now.UTC()
 	}
 	r.log().Warn("source poll failed", "source", r.Name, "fails", r.fails, "retry_in", Backoff(r.fails).String(),
 		"err", err, "stderr", stderr)
@@ -316,6 +335,12 @@ func (r *Runner) failed(ctx context.Context, err error, stderr string) {
 		return
 	}
 	r.noteID = id
+}
+
+// awakeGap is the longest time between two failed polls of an awake
+// daemon: the longest backoff, a poll that runs to its timeout, and a margin.
+func (r *Runner) awakeGap() time.Duration {
+	return maxBackoff + time.Duration(r.Source.Timeout) + 2*time.Minute
 }
 
 // recovered ends a run of failures and dismisses its notification.

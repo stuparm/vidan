@@ -11,6 +11,7 @@ import (
 	"github.com/stuparm/vidan/internal/claude"
 	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/reviewer"
+	"github.com/stuparm/vidan/internal/session"
 	"github.com/stuparm/vidan/internal/skillset"
 )
 
@@ -62,7 +63,7 @@ func CheckHost(stateDir string) []string {
 	}
 	if real, err := filepath.EvalSymlinks(stateDir); err != nil {
 		problems = append(problems, fmt.Sprintf("state directory: %v", err))
-	} else if !plainPath.MatchString(real) {
+	} else if !session.PlainPath.MatchString(real) {
 		problems = append(problems, fmt.Sprintf("the state directory %s has a character other than letters, digits and _@%%+=:,./-", real))
 	}
 	return problems

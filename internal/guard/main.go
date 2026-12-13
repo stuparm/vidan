@@ -22,6 +22,9 @@ type Record struct {
 	// Write marks a call of the policy's write tool.
 	Write  bool   `json:"write,omitempty"`
 	Reason string `json:"reason,omitempty"`
+	// Path is the file an allowed Edit or Write wrote, resolved: what a fix
+	// run's commit may hold beyond the files it changed.
+	Path string `json:"path,omitempty"`
 }
 
 // maxInput bounds the hook input the guard reads.
@@ -124,13 +127,17 @@ func record(p Policy, in Input, d Decision) (_ Decision, err error) {
 			if err != nil {
 				d = deny("vidan guard: reading the log to count calls: %v", err)
 			} else {
-				d = limit(in, n, earlier)
+				limited := limit(in, n, earlier)
+				if limited.Allow {
+					limited.Path = d.Path
+				}
+				d = limited
 			}
 		}
 	}
 	b, _ := json.Marshal(Record{
 		ToolUseID: in.ToolUseID, ToolName: in.ToolName, Allow: d.Allow,
-		Write: in.ToolName != "" && in.ToolName == p.WriteTool, Reason: d.Reason,
+		Write: in.ToolName != "" && in.ToolName == p.WriteTool, Reason: d.Reason, Path: d.Path,
 	})
 	_, err = f.Write(append(b, '\n'))
 	return d, err

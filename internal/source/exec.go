@@ -61,7 +61,7 @@ func Exec(ctx context.Context, src config.Source, req Request) ([]byte, string, 
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(src.Timeout))
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, src.Exec[0], src.Exec[1:]...)
-	cmd.Dir, cmd.Env, cmd.Stdin = dir, Env(src.Env), bytes.NewReader(in)
+	cmd.Dir, cmd.Env, cmd.Stdin = dir, Env(src.Env, src.PassEnv...), bytes.NewReader(in)
 	stdout := &capped{max: MaxAnswer}
 	stderr := &capped{max: MaxStderr}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
@@ -95,11 +95,12 @@ func Exec(ctx context.Context, src config.Source, req Request) ([]byte, string, 
 }
 
 // Env is the environment a source gets: only HOME, PATH, USER, LOGNAME, LANG
-// and TMPDIR of vidan's own, then extra, then VIDAN_PROTOCOL. Config refuses
-// an extra that sets one of the first six or a VIDAN_ variable.
-func Env(extra map[string]string) []string {
+// and TMPDIR of vidan's own and the variables pass names, when set, then
+// extra, then VIDAN_PROTOCOL. Config refuses an extra or a pass that sets
+// one of the first six or a VIDAN_ variable.
+func Env(extra map[string]string, pass ...string) []string {
 	var env []string
-	for _, k := range []string{"HOME", "PATH", "USER", "LOGNAME", "LANG", "TMPDIR"} {
+	for _, k := range append([]string{"HOME", "PATH", "USER", "LOGNAME", "LANG", "TMPDIR"}, pass...) {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}

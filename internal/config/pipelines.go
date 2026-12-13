@@ -10,7 +10,6 @@ import (
 	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/guard"
 	"github.com/stuparm/vidan/internal/outbound"
-	"go.yaml.in/yaml/v3"
 )
 
 // Source is an executable vidan runs on a timer: it answers a poll with the
@@ -26,6 +25,9 @@ type Source struct {
 	Timeout Span `yaml:"timeout"`
 	// Env is passed to it, besides a minimal environment.
 	Env map[string]string `yaml:"env"`
+	// PassEnv names variables of vidan's own environment it also gets, when
+	// they are set, such as an API key kept out of the configuration file.
+	PassEnv []string `yaml:"pass_env"`
 }
 
 // Pipeline takes the items of one source and runs a job for each group of
@@ -47,6 +49,20 @@ type Pipeline struct {
 	MaxAge Span `yaml:"max_age"`
 	// MaxQueueAge cancels a job queued for longer. Default: Cooldown.
 	MaxQueueAge Span `yaml:"max_queue_age"`
+	// Once gives each group at most one triage, for items that are work to
+	// answer once, such as tickets: a group that was seeded, or whose triage
+	// started, gets no other job and no note. A triage cancelled before it
+	// started does not count. Cooldown then only sets the defaults above.
+	Once bool `yaml:"once"`
+	// Settle waits this long after an item started (its occurred_at) before
+	// deciding anything about it, so that whoever filed it can finish, such
+	// as a ticket's tags.
+	Settle Span `yaml:"settle"`
+	// IgnoreOlder records an item that is already older than this when it is
+	// seen as seeded: no job. 0: no limit.
+	IgnoreOlder Span `yaml:"ignore_older"`
+	// Window is the window an investigation scopes its first reads to.
+	Window Window `yaml:"window"`
 	// Deliver is off (no delivery run), dry (the delivery run reads and
 	// says where it would write) or on. Required.
 	Deliver string `yaml:"deliver"`
@@ -59,13 +75,15 @@ type Pipeline struct {
 	// vidan watch shows for each.
 	Verdicts map[string]string `yaml:"verdicts"`
 	// Notify lists what makes a notification: failed, unknown (a delivery to
-	// check by hand), and any of Verdicts. Default: failed and unknown.
+	// check by hand), answered (one line per alert group that an overview
+	// answered) and any of Verdicts. Default: failed, unknown and answered.
 	Notify []string `yaml:"notify"`
 	// Knowledge keeps what runs learn about a group, per key.
 	Knowledge *Knowledge `yaml:"knowledge"`
 	// Vars are values the skills read, such as links to dashboards.
 	Vars map[string]string `yaml:"vars"`
-	// Redact are regular expressions removed from every text delivered.
+	// Redact are regular expressions whose matches every text delivered
+	// shows as [redacted].
 	Redact []string `yaml:"redact"`
 	// LinkHosts are the hosts whose links a delivered text may keep; other
 	// links become code.
@@ -83,14 +101,33 @@ type Pipeline struct {
 	Investigate Stage `yaml:"investigate"`
 	// Delivery configures the delivery's session.
 	Delivery Delivery `yaml:"delivery"`
-	// Fix is read only to refuse it: fix stages come with a later version.
-	Fix yaml.Node `yaml:"fix"`
+	// Fix configures the pipeline's fixes; nil: none.
+	Fix *Fix `yaml:"fix"`
 }
 
-// LabelRule passes an item when one of Labels has one of Values.
+// Window is an investigation's window around a group's items: from Before
+// the first one started to After the last one ended, or to now while one
+// goes on; when Max is set, at most Max long. Zero Before or After: 15m and
+// 10m.
+type Window struct {
+	Before Span `yaml:"before"`
+	After  Span `yaml:"after"`
+	Max    Span `yaml:"max"`
+}
+
+// LabelRule is one rule of match or only, of one of three kinds: Labels
+// with Values passes an item when one of the labels has one of the values;
+// Tags passes it when it carries one of them; ExcludeTags when it carries
+// none of them.
 type LabelRule struct {
+	// Name names the rule in a skip note ("no <name> label", "no <name>
+	// tag"). Default: its first label, or "matching" for Tags.
+	Name   string   `yaml:"name"`
 	Labels []string `yaml:"labels"`
 	Values []string `yaml:"values"`
+	// Tags and ExcludeTags are compared with the item's tags exactly.
+	Tags        []string `yaml:"tags"`
+	ExcludeTags []string `yaml:"exclude_tags"`
 }
 
 // PipelineBudget caps a pipeline's jobs.
@@ -156,6 +193,37 @@ type Delivery struct {
 	// MessageCap is the longest text delivered, in characters; a longer
 	// report is cut, saying so. Default 4000.
 	MessageCap int `yaml:"message_cap"`
+	// Title is the line vidan puts above the investigation's overview, when
+	// the investigation found the item's message: {labels.<name>} (of the
+	// group's first item; "unknown" when it lacks the label) and {link}.
+	// TitleMissing replaces it when it did not: {labels.<name>} and {url}
+	// (the item's own link). Empty: no line.
+	Title        string `yaml:"title"`
+	TitleMissing string `yaml:"title_missing"`
+	// Link builds {link} from what the investigation found.
+	Link *DeliveryLink `yaml:"link"`
+	// Thread makes every post a reply in the thread of the item's own
+	// message: the overview replies to the message the investigation found
+	// (its reference, checked as Link checks it), and nothing is posted when
+	// it found none. The write tool's argument pinned to {ref} is then never
+	// dropped, so nothing becomes a new message in the channel.
+	Thread bool `yaml:"thread"`
+	// Find is the session that finds the item's own message for a note in
+	// thread mode (a note has no investigation to find it): its tools read,
+	// one of them the link's tool, and it returns the message's reference,
+	// checked as Link checks it. Without it a note in thread mode is not
+	// posted.
+	Find *Stage `yaml:"find"`
+}
+
+// DeliveryLink builds the link to an item's message from the reference the
+// investigation returns, which counts only if a result of the
+// investigation's read tool Tool holds it.
+type DeliveryLink struct {
+	Tool string `yaml:"tool"`
+	// URL is the link: an https URL template of {ref} and {ref_digits} (the
+	// reference without its dots).
+	URL string `yaml:"url"`
 }
 
 // Pipeline defaults.
@@ -191,8 +259,8 @@ var (
 
 // notifyFixed are the notification kinds every pipeline may list besides its
 // verdicts; with fix, they cannot be verdicts.
-var notifyFixed = []string{"failed", "unknown"}
-var reservedVerdicts = []string{"failed", "unknown", "fix", "halted", "blocked"}
+var notifyFixed = []string{"failed", "unknown", "answered"}
+var reservedVerdicts = []string{"failed", "unknown", "answered", "fix", "halted", "blocked"}
 
 // resolvePipelinePaths makes the sources' executables and the knowledge
 // directories absolute, as Load does for the other paths.
@@ -209,6 +277,11 @@ func (c *Config) resolvePipelinePaths(base string) error {
 		c.Sources[name] = s
 	}
 	for i := range c.Pipelines {
+		if f := c.Pipelines[i].Fix; f != nil {
+			if err := f.resolve(base); err != nil {
+				return fmt.Errorf("pipelines[%d].fix.%w", i, err)
+			}
+		}
 		k := c.Pipelines[i].Knowledge
 		if k == nil || k.Dir == "" {
 			continue
@@ -238,6 +311,20 @@ func (c *Config) pipelineDefaults() {
 	}
 	for i := range c.Pipelines {
 		p := &c.Pipelines[i]
+		if p.Fix != nil {
+			p.Fix.defaults()
+		}
+		for _, rules := range [][]LabelRule{p.Match, p.Only} {
+			for j := range rules {
+				switch {
+				case rules[j].Name != "":
+				case len(rules[j].Labels) > 0:
+					rules[j].Name = rules[j].Labels[0]
+				case len(rules[j].Tags) > 0:
+					rules[j].Name = "matching"
+				}
+			}
+		}
 		if p.Cooldown == 0 {
 			p.Cooldown = defaultCooldown
 		}
@@ -301,6 +388,16 @@ func (c Config) validatePipelines() []error {
 			add("%s.timeout %s must be at least 1s and shorter than every (%s)", at, s.Timeout, s.Every)
 		}
 		errs = append(errs, validateEnv(at+".env", s.Env)...)
+		for i, k := range s.PassEnv {
+			switch {
+			case !envName.MatchString(k):
+				add("%s.pass_env[%d]: %q is not a variable name", at, i, k)
+			case reservedEnv[k] || strings.HasPrefix(k, "VIDAN_"):
+				add("%s.pass_env[%d]: %s is set by vidan", at, i, k)
+			case s.Env[k] != "":
+				add("%s.pass_env[%d]: %s is also in env", at, i, k)
+			}
+		}
 		if !used[name] {
 			add("%s is used by no pipeline", at)
 		}
@@ -336,19 +433,36 @@ func (c Config) validatePipelines() []error {
 			add("%s is listed twice", at)
 		}
 		names[p.Name] = true
-		if _, ok := c.Sources[p.Source]; !ok {
+		if src, ok := c.Sources[p.Source]; !ok {
 			add("%s.source %q is not one of sources", at, p.Source)
+		} else if p.MaxAge < 2*src.Every {
+			// A pause between polls longer than max_age is a gap, after which
+			// old items are recorded as seen instead of decided.
+			add("%s.max_age %s is shorter than twice its source's every (%s): every pause between polls would count as a gap", at, p.MaxAge, src.Every)
 		}
-		if p.Fix.Kind != 0 {
-			add("%s.fix (line %d): fix stages come with a later version of vidan", at, p.Fix.Line)
+		if p.Fix != nil {
+			errs = append(errs, p.validateFix(at+".fix")...)
+			if !fixEnabled {
+				add("%s.fix: fix stages come with a later version of vidan", at)
+			}
 		}
-		errs = append(errs, validateRules(at+".match", p.Match)...)
-		errs = append(errs, validateRules(at+".only", p.Only)...)
+		errs = append(errs, validateRules(at+".match", p.Match, false, nil)...)
+		// A skip note names the only rules and their values.
+		errs = append(errs, validateRules(at+".only", p.Only, true, p.Forbidden)...)
 		if p.Cooldown < Span(time.Minute) {
 			add("%s.cooldown %s is below 1m", at, p.Cooldown)
 		}
 		if p.MaxAge < Span(time.Minute) || p.MaxQueueAge < Span(time.Minute) {
 			add("%s.max_age and max_queue_age must be at least 1m", at)
+		}
+		if p.Settle < 0 || p.Settle > Span(24*time.Hour) {
+			add("%s.settle %s must be between 0 and 24h", at, p.Settle)
+		}
+		if p.IgnoreOlder != 0 && (p.IgnoreOlder < Span(time.Minute) || p.IgnoreOlder <= p.Settle) {
+			add("%s.ignore_older %s must be at least 1m and longer than settle (%s)", at, p.IgnoreOlder, p.Settle)
+		}
+		if w := p.Window; w.Before < 0 || w.After < 0 || w.Max != 0 && w.Max < Span(time.Minute) {
+			add("%s.window: before and after may not be negative, and max is at least 1m", at)
 		}
 		if !slices.Contains([]string{deliverOff, deliverDry, deliverOn}, p.Deliver) {
 			add("%s.deliver %q: use off, dry or on (there is no default)", at, p.Deliver)
@@ -379,8 +493,8 @@ func (c Config) validatePipelines() []error {
 			}
 		}
 		for _, n := range p.Notify {
-			if _, verdict := p.Verdicts[n]; !verdict && !slices.Contains(notifyFixed, n) {
-				add("%s.notify: %q is neither failed, unknown nor one of the verdicts", at, n)
+			if _, verdict := p.Verdicts[n]; !verdict && !slices.Contains(notifyFixed, n) && !(n == "fix" && p.Fix != nil) {
+				add("%s.notify: %q is neither failed, unknown, answered, fix (with a fix block) nor one of the verdicts", at, n)
 			}
 		}
 		if k := p.Knowledge; k != nil {
@@ -552,6 +666,66 @@ func (p Pipeline) validateDelivery(at string, readTools []string) []error {
 	if !text {
 		add("%s.tool_args[%s]: one required argument's value must be exactly {message}: the text vidan gives", at, d.WriteTool)
 	}
+	// A rule that lets the model choose (a match) would be chosen by a model
+	// that has just read text an alert can steer.
+	for _, k := range sortedGuardKeys(args) {
+		if a := args[k]; a.Value == nil || !a.Required {
+			add("%s.tool_args[%s].%s: every argument of a write tool is a required value; vidan sets them all", at, d.WriteTool, k)
+		}
+	}
+	labelVars := func(text string) []string {
+		vars := []string{}
+		for _, v := range templateVar.FindAllString(text, -1) {
+			if name, ok := strings.CutPrefix(strings.Trim(v, "{}"), "labels."); ok && labelName.MatchString(name) {
+				vars = append(vars, "labels."+name)
+			}
+		}
+		return vars
+	}
+	if d.Title != "" {
+		errs = append(errs, validateTemplate(at+".title", d.Title, append(labelVars(d.Title), "link"), p.Forbidden)...)
+		if strings.Contains(d.Title, "{link}") && d.Link == nil {
+			add("%s.title uses {link}, which needs delivery.link", at)
+		}
+	}
+	if d.TitleMissing != "" {
+		errs = append(errs, validateTemplate(at+".title_missing", d.TitleMissing, append(labelVars(d.TitleMissing), "url"), p.Forbidden)...)
+	}
+	if l := d.Link; l != nil {
+		if !slices.Contains(p.Investigate.Tools, l.Tool) {
+			add("%s.link.tool %q is not one of the investigation's tools", at, l.Tool)
+		}
+		errs = append(errs, validateTemplate(at+".link.url", l.URL, []string{"ref", "ref_digits"}, p.Forbidden)...)
+		if !strings.HasPrefix(l.URL, "https://") {
+			add("%s.link.url %q is not an https URL", at, l.URL)
+		}
+	}
+	if d.Thread {
+		if d.Link == nil {
+			add("%s.thread needs delivery.link: the reference of the item's message is checked as the link's", at)
+		}
+		pinned := false
+		for _, a := range args {
+			if a.Value != nil && *a.Value == "{ref}" && a.Required {
+				pinned = true
+			}
+		}
+		if !pinned {
+			add("%s.thread needs one required argument of the write tool whose value is exactly {ref}: the thread", at)
+		}
+	}
+	if f := d.Find; f != nil {
+		errs = append(errs, f.validate(at+".find", nil)...)
+		if !d.Thread {
+			add("%s.find is for thread mode only (thread: true)", at)
+		}
+		if d.Link != nil && !slices.Contains(f.Tools, d.Link.Tool) {
+			add("%s.find.tools does not list the link's tool %s: the message's reference is checked in its results", at, d.Link.Tool)
+		}
+		if slices.Contains(f.Tools, d.WriteTool) {
+			add("%s.find.tools lists the write tool %s: only the delivery writes", at, d.WriteTool)
+		}
+	}
 	if n, ok := d.MaxCalls[d.WriteTool]; ok && n != 1 {
 		add("%s.max_calls[%s]: the write tool runs once", at, d.WriteTool)
 	}
@@ -597,11 +771,37 @@ func validateKnowledgeKey(at, key string) []error {
 	return nil
 }
 
-func validateRules(at string, rules []LabelRule) []error {
+// validateRules checks label and tag rules; for rules a note shows, also
+// that no name, value or tag holds vidan's name or one of forbidden.
+func validateRules(at string, rules []LabelRule, shown bool, forbidden []string) []error {
 	var errs []error
 	for i, r := range rules {
-		if len(r.Labels) == 0 || len(r.Values) == 0 {
+		kinds := 0
+		for _, set := range []bool{len(r.Labels) > 0 || len(r.Values) > 0, len(r.Tags) > 0, len(r.ExcludeTags) > 0} {
+			if set {
+				kinds++
+			}
+		}
+		switch {
+		case kinds != 1:
+			errs = append(errs, fmt.Errorf("%s[%d] needs labels and values, tags, or exclude_tags: one of the three", at, i))
+		case len(r.Labels) > 0 != (len(r.Values) > 0):
 			errs = append(errs, fmt.Errorf("%s[%d] needs labels and values", at, i))
+		}
+		for j, t := range append(slices.Clone(r.Tags), r.ExcludeTags...) {
+			if strings.TrimSpace(t) == "" || t != strings.TrimSpace(t) {
+				errs = append(errs, fmt.Errorf("%s[%d]: tag %d is empty or has spaces around it", at, i, j))
+			}
+		}
+		if r.Name != "" && !labelName.MatchString(r.Name) {
+			errs = append(errs, fmt.Errorf("%s[%d]: name %q may hold only A-Z, a-z, 0-9, '_', '.' and '-' (at most 63)", at, i, r.Name))
+		}
+		if shown {
+			for _, text := range append(append(append([]string{r.Name}, r.Values...), r.Tags...), r.ExcludeTags...) {
+				if w, found := outbound.Forbidden(text, forbidden...); found {
+					errs = append(errs, fmt.Errorf("%s[%d] holds %q, which vidan never writes", at, i, w))
+				}
+			}
 		}
 		for _, l := range r.Labels {
 			if !labelName.MatchString(l) {

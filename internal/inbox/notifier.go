@@ -24,6 +24,10 @@ const (
 	KindReviewsBlocked = "reviews.blocked" // no review can start until something is fixed
 	KindVidan          = "vidan"           // about vidan itself, such as a restart it needs
 	KindSourcesFailing = "sources.failing" // a source's polls keep failing
+
+	KindGitHubUnreachable   = "github.unreachable"    // GitHub has not answered for a while, the machine awake
+	KindPipelinesOverBudget = "pipelines.over_budget" // a pipeline's budget is spent: groups get no job for now
+	KindVidanError          = "vidan.error"           // vidan logged an error: something in vidan itself went wrong
 )
 
 // cursorKey is the journal cursor holding the seq up to which the notifier
@@ -324,9 +328,9 @@ func reviewBody(r reviewer.Report) string {
 }
 
 // ClearDaemonNotes clears the open notifications an earlier daemon added
-// about itself (halted, blocked, a restart it needed, a failing source): a new daemon starts
-// fresh, and says so again if the cause is still there. It returns how many
-// it cleared.
+// about itself (halted, blocked, a restart it needed, a failing source,
+// GitHub not answering): a new daemon starts fresh, and says so again if the
+// cause is still there. It returns how many it cleared.
 func ClearDaemonNotes(ctx context.Context, j *journal.Journal, at time.Time) (int, error) {
 	open, err := Load(ctx, j, false)
 	if err != nil {
@@ -338,7 +342,7 @@ func ClearDaemonNotes(ctx context.Context, j *journal.Journal, at time.Time) (in
 			continue
 		}
 		switch it.Kind {
-		case KindReviewsHalted, KindReviewsBlocked, KindVidan, KindSourcesFailing:
+		case KindReviewsHalted, KindReviewsBlocked, KindVidan, KindSourcesFailing, KindGitHubUnreachable:
 			d, err := DismissEvent(it.ID, "vidan run restarted", Engine, at)
 			if err != nil {
 				return 0, err

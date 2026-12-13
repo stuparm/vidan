@@ -50,19 +50,19 @@ var jobIDRE = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[a-z0-9-]{1,20}-[a-z0-9-]{
 
 func TestJobID(t *testing.T) {
 	at := time.Date(2026, 12, 7, 12, 30, 5, 0, time.FixedZone("CET", 3600))
-	id := JobID(at, "team-alerts", "ApiServerPanic{cluster=eu}")
+	id := JobID(at, "team-alerts", "ApiServerPanic{cluster=eu}", JobTriage)
 	// The group's slug is cut to 24 characters.
 	if !jobIDRE.MatchString(id) || !strings.HasPrefix(id, "20261207T113005Z-team-alerts-apiserverpanic-cluster-e-") {
 		t.Errorf("JobID = %q: not the UTC time, the pipeline and the group", id)
 	}
-	if JobID(at, "p", "g") != JobID(at, "p", "g") {
+	if JobID(at, "p", "g", JobTriage) != JobID(at, "p", "g", JobTriage) {
 		t.Error("JobID is not stable")
 	}
 	for _, group := range []string{
 		"", " ", "a b; rm -rf /", "$(whoami)", "`id`", "../../etc", "a/b", "Ünïcödé ✓", "a\nb",
 		strings.Repeat("x", 300), "--flag", "-", "a&&b|c>d",
 	} {
-		id := JobID(at, "pipe line", group)
+		id := JobID(at, "pipe line", group, JobSkip)
 		if !jobIDRE.MatchString(id) {
 			t.Errorf("JobID(%q) = %q: not plain", group, id)
 		}
@@ -71,8 +71,12 @@ func TestJobID(t *testing.T) {
 		}
 	}
 	// Groups that slug the same still get different IDs.
-	if JobID(at, "p", "a b") == JobID(at, "p", "a-b") {
+	if JobID(at, "p", "a b", JobTriage) == JobID(at, "p", "a-b", JobTriage) {
 		t.Error("two groups with the same slug share an ID")
+	}
+	// One poll can queue a triage and a note of the same group.
+	if JobID(at, "p", "g", JobTriage) == JobID(at, "p", "g", JobSkip) || JobID(at, "p", "g", JobRepeat) == JobID(at, "p", "g", JobSkip) {
+		t.Error("two kinds of job of one group at one time share an ID")
 	}
 }
 

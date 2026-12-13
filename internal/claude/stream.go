@@ -10,7 +10,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -85,8 +87,9 @@ type Result struct {
 	ModelUsage       map[string]json.RawMessage `json:"modelUsage"`
 }
 
-// grace is how long a run may take to exit after SIGINT before it is killed.
-const grace = 15 * time.Second
+// grace is how long a run may take to exit after SIGINT before it is
+// killed, with every process it started (killTree). A variable for tests.
+var grace = 15 * time.Second
 
 // Errors of Run, for errors.Is. Any other error is the CLI's own failure.
 var (
@@ -120,8 +123,25 @@ func Run(ctx context.Context, inv Invocation) (Init, Result, error) {
 	cmd := exec.CommandContext(runCtx, inv.Bin, inv.Args...)
 	cmd.Dir, cmd.Env = inv.Dir, inv.Env
 	cmd.Stdin = nil // /dev/null: without stdin the CLI would wait for it
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	cmd.WaitDelay = grace
+	// Stopping: SIGINT, which the CLI answers by ending its commands and
+	// reporting its usage; whatever still runs after the grace is killed,
+	// descendants first (killTree). WaitDelay's own kill comes later still.
+	exited := make(chan struct{})
+	defer close(exited)
+	cmd.Cancel = func() error {
+		pid := cmd.Process.Pid
+		go func() {
+			t := time.NewTimer(grace)
+			defer t.Stop()
+			select {
+			case <-t.C:
+				killTree(pid)
+			case <-exited:
+			}
+		}()
+		return cmd.Process.Signal(os.Interrupt)
+	}
+	cmd.WaitDelay = grace + 5*time.Second
 	var stderr bytes.Buffer
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: 64 << 10}
 	stdout, err := cmd.StdoutPipe()
@@ -291,3 +311,34 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 // ErrNoStructuredOutput is returned by callers when a successful run carries
 // no structured output.
 var ErrNoStructuredOutput = errors.New("the run returned no structured output")
+
+// killTree kills root and every process below it, found by parent pid while
+// root still runs: the CLI starts each Bash command in a session of its
+// own, so no process-group kill reaches them. Parents go before their
+// children, so nothing is left to start more; a process that left the tree
+// (double-forked) is not found, and a fix run's commit never rests on the
+// files such a process could still change.
+func killTree(root int) {
+	out, err := exec.Command("ps", "-axo", "pid=,ppid=").Output()
+	children := map[int][]int{}
+	if err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			f := strings.Fields(line)
+			if len(f) != 2 {
+				continue
+			}
+			pid, err1 := strconv.Atoi(f[0])
+			ppid, err2 := strconv.Atoi(f[1])
+			if err1 == nil && err2 == nil {
+				children[ppid] = append(children[ppid], pid)
+			}
+		}
+	}
+	tree := []int{root}
+	for i := 0; i < len(tree); i++ {
+		tree = append(tree, children[tree[i]]...)
+	}
+	for _, pid := range tree {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+}

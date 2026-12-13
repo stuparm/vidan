@@ -58,6 +58,7 @@ commands:
   inbox     list the notifications, or clear them (vidan inbox -h)
   notify    add a notification to the inbox, for other tools (vidan notify -h)
   source    poll a source once and print what it answers (vidan source test <name>)
+  pipeline  run one job of a pipeline now (vidan pipeline run -h)
   events    print events from the journal (vidan events -h for flags)
   version   print the version
 `
@@ -109,6 +110,8 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 		return runNotify(ctx, args[1:], os.Stdin, out)
 	case "source":
 		return runSource(ctx, args[1:], out)
+	case "pipeline":
+		return runPipeline(ctx, args[1:], out)
 	case "events":
 		return runEvents(ctx, args[1:], out)
 	case "help", "-h", "--help":

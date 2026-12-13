@@ -253,3 +253,20 @@ func TestAsk(t *testing.T) {
 		t.Errorf("err %v", err)
 	}
 }
+
+// TestExecPassEnv: the variables pass_env names reach the source when they
+// are set; nothing else of vidan's environment does.
+func TestExecPassEnv(t *testing.T) {
+	t.Setenv("SOURCE_TEST_KEY", "k1")
+	t.Setenv("VIDAN_TEST_CANARY", "must not reach the source")
+	src, out := script(t, `env > "$OUT/env"
+echo '`+empty+`'`)
+	src.PassEnv = []string{"SOURCE_TEST_KEY", "SOURCE_TEST_UNSET"}
+	if _, stderr, err := Exec(context.Background(), src, Request{Op: "poll", Protocol: Protocol, Now: time.Now()}); err != nil {
+		t.Fatal(err, stderr)
+	}
+	env := read(t, filepath.Join(out, "env"))
+	if !strings.Contains(env, "SOURCE_TEST_KEY=k1\n") || strings.Contains(env, "SOURCE_TEST_UNSET") || strings.Contains(env, "VIDAN_TEST_CANARY") {
+		t.Errorf("env %q", env)
+	}
+}

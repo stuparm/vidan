@@ -32,6 +32,8 @@ const (
 	Bash             = "Bash"
 	ToolSearch       = "ToolSearch"
 	StructuredOutput = "StructuredOutput"
+	Edit             = "Edit"
+	Write            = "Write"
 )
 
 // Policy is what one run may do. Paths are absolute and resolved (no
@@ -54,6 +56,15 @@ type Policy struct {
 	// MaxCalls caps how many calls of a tool the guard lets through in the
 	// run, by tool name. The write tool's cap is always 1.
 	MaxCalls map[string]int `json:"max_calls,omitempty"`
+	// WriteRoots are the directories Edit and Write may write files in (a
+	// fix run's worktree), each a root or inside one. A policy allows Edit or
+	// Write exactly when it has write roots.
+	WriteRoots []string `json:"write_roots,omitempty"`
+	// Commands are the command lines Bash may run besides the scripts, each
+	// given by its first words: an absolute program path, then fixed words
+	// (["/usr/local/go/bin/go", "test"]). The words after them follow the
+	// path rule (commandArgs).
+	Commands [][]string `json:"commands,omitempty"`
 	// Forbidden are words no argument of the write tool may contain,
 	// ignoring case and invisible formatting characters. vidan's own name
 	// is always one of them: what vidan writes never names it.
@@ -72,6 +83,9 @@ func (p Policy) Validate() error {
 		if !validRoot(r) {
 			return fmt.Errorf("the root %q is not an absolute, clean path below /", r)
 		}
+	}
+	if err := p.validateWrites(); err != nil {
+		return err
 	}
 	for name, args := range p.MCP {
 		if !strings.HasPrefix(name, "mcp__") {
@@ -260,6 +274,7 @@ type Input struct {
 type Decision struct {
 	Allow  bool
 	Reason string // why a call is refused, for the model to read
+	Path   string // the file an allowed Edit or Write writes, resolved
 }
 
 func deny(format string, a ...any) Decision {
@@ -276,6 +291,8 @@ var builtinKeys = map[string][]string{
 	Grep:             {"pattern", "path", "glob", "type", "output_mode", "-i", "-n", "-o", "-A", "-B", "-C", "context", "head_limit", "offset", "multiline"},
 	Glob:             {"pattern", "path"},
 	Bash:             {"command", "description", "timeout"},
+	Edit:             {"file_path", "old_string", "new_string", "replace_all"},
+	Write:            {"file_path", "content"},
 	ToolSearch:       {"query", "max_results"},
 	StructuredOutput: nil, // its input is the answer, checked by the CLI's schema
 }
@@ -324,6 +341,8 @@ func Decide(p Policy, input Input) Decision {
 		return decidePattern(fields, "pattern")
 	case Bash:
 		return decideBash(p, fields)
+	case Edit, Write:
+		return decideWrite(p, name, fields)
 	}
 	return allow // ToolSearch: it only loads tools; calling them is decided here
 }
@@ -500,6 +519,9 @@ func decideBash(p Policy, fields map[string]json.RawMessage) Decision {
 	words, err := Split(command)
 	if err != nil {
 		return deny("Bash: %v. Run one script as: python3 <script path> <arguments>, each argument a plain word or in single quotes", err)
+	}
+	if words[0] != "python3" && len(p.Commands) > 0 {
+		return decideCommand(p, words)
 	}
 	if len(words) < 2 || words[0] != "python3" {
 		return deny("Bash: only this run's scripts run, as: python3 <script path> <arguments>")

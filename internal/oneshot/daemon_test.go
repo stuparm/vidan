@@ -21,6 +21,7 @@ import (
 	"github.com/stuparm/vidan/internal/queue"
 	"github.com/stuparm/vidan/internal/reviews"
 	"github.com/stuparm/vidan/internal/scheduler"
+	"github.com/stuparm/vidan/internal/session"
 	"github.com/stuparm/vidan/internal/skillset"
 )
 
@@ -158,7 +159,7 @@ wait`)
 	if _, err := os.Stat(filepath.Join(dir, "checkout")); !os.IsNotExist(err) {
 		t.Errorf("the worktree is still there: %v", err)
 	}
-	if live(dir) {
+	if session.Live(dir) {
 		t.Error("the run still holds its lock")
 	}
 	evs, _ := j.Read(context.Background(), journal.Query{Types: []event.Type{event.TypeRunFinished}})
@@ -186,7 +187,7 @@ func TestDaemonTick(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "checkout")); !os.IsNotExist(err) {
 		t.Errorf("the worktree is still there: %v", err)
 	}
-	if live(dir) {
+	if session.Live(dir) {
 		t.Error("the run still holds its lock")
 	}
 	if err := reviews.Sync(ctx, j); err != nil {

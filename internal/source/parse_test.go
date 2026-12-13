@@ -120,6 +120,12 @@ func TestParseItemSpaces(t *testing.T) {
 	if len(a.Problems) != 1 || a.Problems[0].Field != "skip" {
 		t.Errorf("problems %+v, want only skip's inner line break", a.Problems)
 	}
+	// A brief keeps the spaces inside it (a note's columns).
+	a, err = Parse([]byte(`{"complete":true,"items":[{"key":"k","occurred_at":"2026-12-07T10:00:00Z",
+		"brief":"  10:00:00 UTC   pod=a1b2c   shard=3 "}]}`))
+	if err != nil || len(a.Items) != 1 || a.Items[0].Brief != "10:00:00 UTC   pod=a1b2c   shard=3" {
+		t.Errorf("brief %q, %v", a.Items[0].Brief, err)
+	}
 }
 
 func TestParseItemDefaults(t *testing.T) {
@@ -240,5 +246,49 @@ func TestParseDuplicateKeys(t *testing.T) {
 	if len(a.Problems) != 2 || a.Problems[0].Index != 1 || !strings.Contains(a.Problems[0].Reason, "same key") ||
 		a.Problems[1].Index != 2 {
 		t.Errorf("problems %+v", a.Problems)
+	}
+}
+
+// TestParseTags: tags are a list of strings, each tidied, cut and kept once,
+// at most MaxTags; a wrong tag is removed, a wrong list too.
+func TestParseTags(t *testing.T) {
+	long := strings.Repeat("t", maxLine+5)
+	many := make([]string, MaxTags+3)
+	for i := range many {
+		many[i] = fmt.Sprintf("tag %02d", i)
+	}
+	mj, _ := json.Marshal(many)
+	a, err := Parse([]byte(`{"complete":true,"items":[
+		{"key":"k","occurred_at":"2026-12-07T10:00:00Z","tags":["Area/Server"," bug ","bug","",7,"a\nb","` + long + `"]},
+		{"key":"j","occurred_at":"2026-12-07T10:00:00Z","tags":"bug"},
+		{"key":"m","occurred_at":"2026-12-07T10:00:00Z","tags":` + string(mj) + `}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Items) != 3 {
+		t.Fatalf("problems %+v", a.Problems)
+	}
+	got := a.Items[0].Tags
+	if len(got) != 4 || got[0] != "Area/Server" || got[1] != "bug" || got[2] != "a b" || len([]rune(got[3])) != maxLine {
+		t.Errorf("tags %q", got)
+	}
+	if a.Items[1].Tags != nil {
+		t.Errorf("tags that are not a list: %q", a.Items[1].Tags)
+	}
+	if n := len(a.Items[2].Tags); n != MaxTags {
+		t.Errorf("%d tags, want %d", n, MaxTags)
+	}
+	problems := map[string]string{}
+	for _, p := range a.Problems {
+		problems[p.Key+" "+p.Field] = p.Action
+	}
+	for field, action := range map[string]string{"k tags[4]": Removed, "k tags[5]": Cut, "k tags[6]": Cut, "j tags": Removed,
+		fmt.Sprintf("m tags[%d]", MaxTags): Removed} {
+		if problems[field] != action {
+			t.Errorf("%s: %q, want %q (all: %+v)", field, problems[field], action, a.Problems)
+		}
+	}
+	if _, ok := problems["k tags[1]"]; ok {
+		t.Error("spaces around a tag were reported")
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/stuparm/vidan/internal/github"
 	"github.com/stuparm/vidan/internal/journal"
 	"github.com/stuparm/vidan/internal/reviews"
+	"github.com/stuparm/vidan/internal/session"
 	"github.com/stuparm/vidan/internal/skillset"
 )
 
@@ -210,13 +211,13 @@ func mustJSON(t *testing.T, v any) string {
 func TestWritePolicyRefusesBadRoots(t *testing.T) {
 	f := newReviewFixture(t, "")
 	tools := Tools{Builtins: []string{"Read", "Grep", "Glob"}}
-	if _, _, err := writePolicy(f.in, tools, t.TempDir(), true); err != nil {
+	if _, _, err := session.WritePolicy(f.in.Guard, policy(f.in.Run, tools, true), t.TempDir()); err != nil {
 		t.Fatalf("a prepared run: %v", err)
 	}
 	for name, checkout := range map[string]string{"empty": "", "relative": "checkout"} {
 		in := f.in
 		in.Run.Checkout = checkout
-		if _, _, err := writePolicy(in, tools, t.TempDir(), true); err == nil || !strings.Contains(err.Error(), "root") {
+		if _, _, err := session.WritePolicy(in.Guard, policy(in.Run, tools, true), t.TempDir()); err == nil || !strings.Contains(err.Error(), "root") {
 			t.Errorf("%s checkout: %v, want a refusal of the root", name, err)
 		}
 	}

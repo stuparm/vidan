@@ -69,7 +69,7 @@ func text(lines []Line) []string {
 
 func TestDrawList(t *testing.T) {
 	m := model(3, 43, 6)
-	m.Items[1].Kind, m.Items[1].Title = "ticket.answered", "TIC-42 answered · logs status, a long title here"
+	m.Items[1].Kind, m.Items[1].Title = "ticket.noted", "TIC-42 answered · logs status, a long title here"
 	got := text(m.Draw())
 	want := []string{
 		"├─ vidan · 3 ─────────────────────────────┤",

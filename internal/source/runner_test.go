@@ -203,6 +203,36 @@ func TestRunnerFailures(t *testing.T) {
 	}
 }
 
+// TestRunnerFailuresWhileAsleep: failures far apart, as a laptop asleep
+// polls in its short wakes, never add up to a note; the same failures close
+// together do.
+func TestRunnerFailuresWhileAsleep(t *testing.T) {
+	ctx := context.Background()
+	r, src, j := newRunner(t)
+	src.answer(raw("a"))
+	src.fail(true)
+	clock := t0
+	step := 20 * time.Minute
+	r.Now = func() time.Time { return clock }
+	for i := 1; i <= 3*FailingAfter; i++ {
+		clock = clock.Add(step)
+		if _, err := r.Poll(ctx); err == nil {
+			t.Fatalf("poll %d: no error", i)
+		}
+	}
+	if open, _ := inbox.Load(ctx, j, false); len(open) != 0 {
+		t.Fatalf("asleep: %d notes, want none", len(open))
+	}
+	step = Backoff(FailingAfter)
+	for range FailingAfter {
+		clock = clock.Add(step)
+		r.Poll(ctx)
+	}
+	if open, _ := inbox.Load(ctx, j, false); len(open) != 1 {
+		t.Fatalf("awake: %d notes, want 1", len(open))
+	}
+}
+
 // TestRunnerShutdown: a poll that ctx ends is no failure.
 func TestRunnerShutdown(t *testing.T) {
 	r, src, _ := newRunner(t)
@@ -259,8 +289,8 @@ func TestRunnerWriteError(t *testing.T) {
 	ctx := context.Background()
 	r, src, j := newRunner(t)
 	src.answer(raw("a"))
-	r.Decide = func(context.Context, Result) ([]event.Event, error) {
-		return []event.Event{{Type: "broken"}}, nil // fails validation: nothing is written
+	r.Decide = func(context.Context, Result) (journal.Batch, error) {
+		return journal.Batch{Events: []event.Event{{Type: "broken"}}}, nil // fails validation: nothing is written
 	}
 	if _, err := r.Poll(ctx); err == nil || !strings.Contains(err.Error(), "record the poll") {
 		t.Fatalf("err %v", err)
@@ -283,7 +313,7 @@ func TestRunnerPanic(t *testing.T) {
 	ctx := context.Background()
 	r, src, j := newRunner(t)
 	src.answer(raw("a"))
-	r.Decide = func(context.Context, Result) ([]event.Event, error) { panic("a bug") }
+	r.Decide = func(context.Context, Result) (journal.Batch, error) { panic("a bug") }
 	if _, err := r.Poll(ctx); err == nil || !strings.Contains(err.Error(), "panic: a bug") {
 		t.Fatalf("err %v", err)
 	}
@@ -299,24 +329,39 @@ func TestRunnerPanic(t *testing.T) {
 	}
 }
 
-// TestRunnerDecide: Decide's events go into the poll's batch.
+// TestRunnerDecide: Decide's events and cursors go into the poll's batch,
+// Recorded hears what was inserted, and Result.N numbers every answered item.
 func TestRunnerDecide(t *testing.T) {
 	ctx := context.Background()
 	r, src, j := newRunner(t)
 	src.answer(raw("a"))
 	var saw Result
-	r.Decide = func(_ context.Context, res Result) ([]event.Event, error) {
+	var recorded []event.Event
+	r.Decide = func(_ context.Context, res Result) (journal.Batch, error) {
 		saw = res
 		e, _, err := inbox.NewEvent(inbox.Notification{Title: "decided", Key: "decided"}, inbox.Engine, res.PolledAt)
-		return []event.Event{e}, err
+		return journal.Batch{Events: []event.Event{e}, Cursors: []journal.Cursor{{Key: "decider", Value: "1"}}}, err
 	}
+	r.Recorded = func(inserted []event.Event) { recorded = inserted }
 	res, err := r.Poll(ctx)
-	if err != nil || types(res.Events) != "seen" || types(saw.Events) != "seen" {
-		t.Fatalf("%s %s %v", types(res.Events), types(saw.Events), err)
+	if err != nil || types(res.Events) != "seen" || types(saw.Events) != "seen" || res.N["a"] != 1 {
+		t.Fatalf("%s %s %v %v", types(res.Events), types(saw.Events), res.N, err)
 	}
 	all, _ := j.Read(ctx, journal.Query{})
 	if len(all) != 2 || all[1].Type != event.TypeNotificationCreated {
 		t.Errorf("journal %+v", all)
+	}
+	if v, ok, _ := j.Cursor(ctx, "decider"); !ok || v != "1" {
+		t.Errorf("Decide's cursor = %q, %v", v, ok)
+	}
+	if len(recorded) != 2 {
+		t.Errorf("recorded %d events, want 2", len(recorded))
+	}
+	// The same decision again: the journal drops it, and Recorded hears so.
+	src.answer(raw("a"), raw("b"))
+	res, err = r.Poll(ctx)
+	if err != nil || types(recorded) != "seen" || res.N["a"] != 1 || res.N["b"] != 1 {
+		t.Errorf("recorded %s, N %v, %v", types(recorded), res.N, err)
 	}
 }
 

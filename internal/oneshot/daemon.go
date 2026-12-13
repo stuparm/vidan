@@ -30,8 +30,8 @@ type Daemon struct {
 	Guard    string                  // the vidan binary, for the guard hook
 }
 
-// session is a prepared run of the daemon.
-type session struct {
+// prepared is a run the daemon prepared and has not cleaned up yet.
+type prepared struct {
 	run Run
 	in  ReviewInput
 }
@@ -92,14 +92,14 @@ func (d *Daemon) Prepare(ctx context.Context, job scheduler.Job) scheduler.Prepa
 		BugPass: NewBugPassInput(d.Config, job.Repo, set)}
 	return scheduler.Prepared{
 		Status: scheduler.CanRun, RunID: run.ID, Review: reviews.ReviewInfo(newReport(in), cl.Model),
-		Versions: map[string]string{"claude": cli.Version}, Session: &session{run: run, in: in},
+		Versions: map[string]string{"claude": cli.Version}, Session: &prepared{run: run, in: in},
 	}
 }
 
 // Review implements scheduler.Reviewer: it runs the session, hashes the run's
 // files and removes the worktree, whatever ctx says.
 func (d *Daemon) Review(ctx context.Context, job scheduler.Job, p scheduler.Prepared) scheduler.Outcome {
-	s := p.Session.(*session)
+	s := p.Session.(*prepared)
 	report, _ := Review(ctx, s.in) // a failure is in the report's status
 	files, err := hashFiles(s.run)
 	if err != nil {
@@ -111,7 +111,7 @@ func (d *Daemon) Review(ctx context.Context, job scheduler.Job, p scheduler.Prep
 
 // Close implements scheduler.Reviewer.
 func (d *Daemon) Close(p scheduler.Prepared) {
-	if s, ok := p.Session.(*session); ok {
+	if s, ok := p.Session.(*prepared); ok {
 		_ = s.run.Cleanup(context.Background())
 	}
 }

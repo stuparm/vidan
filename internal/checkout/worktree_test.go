@@ -162,8 +162,8 @@ func TestWorktreeFromClone(t *testing.T) {
 func TestIsAgentPath(t *testing.T) {
 	for p, want := range map[string]bool{
 		"CLAUDE.md": true, "a/b/AGENTS.md": true, ".mcp.json": true, "x/.claude/agents/r.md": true,
-		".cursor/rules/style.mdc": true, "docs/CLAUDE.md.bak": false, "claude.md": false, "src/main.go": false,
-		".claudeignore": false,
+		".cursor/rules/style.mdc": true, "docs/CLAUDE.md.bak": false, "claude.md": true, "a/.Claude/x": true, "Agents.MD": true,
+		"src/main.go": false, ".claudeignore": false,
 	} {
 		if got := IsAgentPath(p); got != want {
 			t.Errorf("IsAgentPath(%q) = %v, want %v", p, got, want)
@@ -174,5 +174,18 @@ func TestIsAgentPath(t *testing.T) {
 func TestEnsureCommitsRejectsNonSHA(t *testing.T) {
 	if err := EnsureCommits(context.Background(), t.TempDir(), Fetcher{}, "HEAD"); err == nil {
 		t.Error("a ref name was accepted as a SHA")
+	}
+}
+
+func TestValidBranch(t *testing.T) {
+	for name, ok := range map[string]bool{
+		"api-server-panic-03-04-08h-59m": true, "fix/api-down": true, "a.b_c": true,
+		"": false, "-x": false, "/x": false, "x/": false, "x.": false, "a..b": false, "a//b": false, "x.lock": false,
+		"a/.hidden": false, "a/b.lock/c": false, "a b": false, "a~1": false, "a^": false, "a:b": false, "a@{1}": false,
+		"main": false, "master": false, "HEAD": false, "develop": false,
+	} {
+		if err := ValidBranch(name, "develop"); (err == nil) != ok {
+			t.Errorf("ValidBranch(%q) = %v, want ok %v", name, err, ok)
+		}
 	}
 }

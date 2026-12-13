@@ -133,7 +133,8 @@ func parseItem(i int, raw json.RawMessage) (*Item, []Problem, string) {
 		return drop("data", err.Error())
 	}
 
-	// Display: cleaned and cut, or removed when wrong.
+	// Display: cleaned and cut, or removed when wrong. A brief keeps the
+	// spaces inside it: a note lines up its columns.
 	text := func(field string, max int) string {
 		s, err := stringField(f, field)
 		if err != nil {
@@ -141,6 +142,14 @@ func parseItem(i int, raw json.RawMessage) (*Item, []Problem, string) {
 			return ""
 		}
 		line := inbox.OneLine(s)
+		if field == "brief" {
+			line = strings.TrimSpace(strings.Map(func(r rune) rune {
+				if r == '\n' || r == '\t' {
+					return ' '
+				}
+				return r
+			}, reviewer.Clean(s)))
+		}
 		// Spaces are tidied without a word; control characters and line
 		// breaks inside the text are worth one.
 		if t := strings.TrimSpace(s); reviewer.Clean(t) != t || strings.Contains(t, "\n") {
@@ -174,6 +183,7 @@ func parseItem(i int, raw json.RawMessage) (*Item, []Problem, string) {
 		it.EndedAt = &end
 	}
 	it.Labels = labels(f, func(field, action, reason string) { note(field, action, reason) })
+	it.Tags = tags(f, func(field, action, reason string) { note(field, action, reason) })
 	return &it, problems, key
 }
 
@@ -283,6 +293,47 @@ func labels(f map[string]json.RawMessage, note func(field, action, reason string
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	return out
+}
+
+// tags reads the optional tags: a list of strings, each cleaned, cut to
+// maxLine characters and kept once, at most MaxTags. A wrong tag is removed;
+// an empty one is left out without a word.
+func tags(f map[string]json.RawMessage, note func(field, action, reason string)) []string {
+	raw, ok := f["tags"]
+	if !ok || isNull(raw) {
+		return nil
+	}
+	var list []json.RawMessage
+	if err := json.Unmarshal(raw, &list); err != nil {
+		note("tags", Removed, "tags is not a list")
+		return nil
+	}
+	var out []string
+	for i, r := range list {
+		field := fmt.Sprintf("tags[%d]", i)
+		var s string
+		if err := json.Unmarshal(r, &s); err != nil {
+			note(field, Removed, "the tag is not a string")
+			continue
+		}
+		t := strings.TrimSpace(inbox.OneLine(s))
+		if t != strings.TrimSpace(s) {
+			note(field, Cut, "control characters or line breaks were removed")
+		}
+		if c := cut(t, maxLine); c != t {
+			note(field, Cut, fmt.Sprintf("longer than %d characters", maxLine))
+			t = c
+		}
+		switch {
+		case t == "", slices.Contains(out, t):
+			continue
+		case len(out) == MaxTags:
+			note(field, Removed, fmt.Sprintf("more than %d tags", MaxTags))
+			continue
+		}
+		out = append(out, t)
 	}
 	return out
 }

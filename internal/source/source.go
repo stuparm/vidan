@@ -30,11 +30,12 @@ const (
 	MaxCursor = 4 << 10  // bytes
 	MaxData   = 64 << 10 // bytes of an item's data, compacted
 	MaxLabels = 64
+	MaxTags   = 64
 
 	maxIdentity = 200 // runes of a key, version or group
 	maxTitle    = 200 // runes
 	maxBrief    = 300 // runes
-	maxLine     = 200 // runes of skip, held_by and a label's value
+	maxLine     = 200 // runes of skip, held_by, a label's value and a tag
 )
 
 // Request is what vidan writes to a source's stdin.
@@ -56,9 +57,12 @@ type Item struct {
 	OccurredAt time.Time         `json:"occurred_at"`
 	EndedAt    *time.Time        `json:"ended_at,omitempty"`
 	Labels     map[string]string `json:"labels,omitempty"`
-	Brief      string            `json:"brief,omitempty"`
-	Skip       string            `json:"skip,omitempty"`
-	HeldBy     string            `json:"held_by,omitempty"`
+	// Tags are names the item carries, without values, such as a ticket's
+	// labels: as the source sent them, cleaned, without repeats.
+	Tags   []string `json:"tags,omitempty"`
+	Brief  string   `json:"brief,omitempty"`
+	Skip   string   `json:"skip,omitempty"`
+	HeldBy string   `json:"held_by,omitempty"`
 	// Data is a JSON object the source attaches for the pipeline's runs,
 	// compacted; nil when the source sent none.
 	Data json.RawMessage `json:"data,omitempty"`

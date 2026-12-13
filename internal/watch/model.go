@@ -25,7 +25,14 @@ var DefaultSymbols = map[string]string{
 	inbox.KindReviewsBlocked: "⊘",
 	inbox.KindVidan:          "!",
 	inbox.KindSourcesFailing: "✗",
+
+	inbox.KindGitHubUnreachable:   "✗",
+	inbox.KindPipelinesOverBudget: "$",
+	inbox.KindVidanError:          "!",
 }
+
+// suffixSymbols are the symbols of a pipeline's kinds, <pipeline>.<suffix>.
+var suffixSymbols = map[string]string{".answered": "✓", ".failed": "✗", ".unknown": "?"}
 
 // FallbackSymbol is the symbol of a kind with none of its own.
 const FallbackSymbol = "◆"
@@ -41,6 +48,11 @@ func (s Symbols) Of(kind string) string {
 	}
 	if sym, ok := DefaultSymbols[kind]; ok {
 		return sym
+	}
+	for suffix, sym := range suffixSymbols {
+		if strings.HasSuffix(kind, suffix) {
+			return sym
+		}
 	}
 	return FallbackSymbol
 }

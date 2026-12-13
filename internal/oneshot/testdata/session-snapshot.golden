@@ -1,0 +1,249 @@
+== bug pass arguments
+-p
+--
+Find the bugs pull request acme/api#42 (open) may introduce.
+
+- Context directory: <tmp>/006/runs/<run-id>/context (pr.json, pr.diff)
+- Checkout of the head: <tmp>/006/runs/<run-id>/checkout
+- Head: <commit>; merge base: <commit>
+- Review time: 2026-11-17T12:00:00Z.
+
+Start from pr.diff, read the code around every change, work through the angles, then answer.
+
+--
+--append-system-prompt-file
+--
+<tmp>/006/runs/<run-id>/review/bugpass/instructions.md
+--
+--add-dir
+--
+<tmp>/006/runs/<run-id>/checkout
+--
+--restricted
+--
+--tools
+--
+Read,Grep,Glob
+--
+--allowedTools
+--
+Read Grep Glob
+--
+--settings
+--
+<tmp>/006/runs/<run-id>/review/bugpass/settings.json
+--
+--strict-mcp-config
+--
+--disable-slash-commands
+--
+--permission-mode
+--
+dontAsk
+--
+--permission-prompts
+--
+none
+--
+--output-format
+--
+stream-json
+--
+--verbose
+--
+--json-schema
+--
+{"additionalProperties":false,"properties":{"candidates":{"items":{"additionalProperties":false,"properties":{"angle":{"enum":["line","removed","callers","concurrency","lifecycle","sweep"],"type":"string"},"failure_scenario":{"type":"string"},"file":{"type":"string"},"line":{"minimum":1,"type":"integer"},"summary":{"type":"string"}},"required":["file","line","angle","summary","failure_scenario"],"type":"object"},"maxItems":15,"type":"array"}},"required":["candidates"],"type":"object"}
+--
+--no-session-persistence
+--
+--max-budget-usd
+--
+2
+--
+--model
+--
+m
+--
+--effort
+--
+high
+--
+== bug pass environment
+CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
+CLAUDE_CONFIG_DIR=<tmp>/005
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_TERMINAL_PROMPT=0
+SHELL=/bin/zsh
+TMPDIR=<tmp>/006/runs/<run-id>/tmp
+ZDOTDIR=<tmp>/006/runs/<run-id>/zdot
+== bug pass policy.json
+{
+  "roots": [
+    "<tmp>/006/runs/<run-id>/context",
+    "<tmp>/006/runs/<run-id>/checkout"
+  ],
+  "tools": [
+    "Read",
+    "Grep",
+    "Glob",
+    "StructuredOutput"
+  ],
+  "log": "<tmp>/006/runs/<run-id>/review/bugpass/guard.jsonl"
+}
+== bug pass settings.json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "/usr/bin/true guard <tmp>/006/runs/<run-id>/review/bugpass/policy.json <sha>",
+            "timeout": 30,
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ]
+  }
+}
+== review arguments
+-p
+--
+Review pull request acme/api#42 (open).
+
+- Context directory: <tmp>/006/runs/<run-id>/context (pr.json, pr.diff, meta.json)
+- Checkout of the head: <tmp>/006/runs/<run-id>/checkout
+- Skill s: <tmp>/006/runs/<run-id>/skills/s
+- Head: <commit>; merge base: <commit>
+- Review time: 2026-11-17T12:00:00Z. Judge the change as of then.
+- Bug pass: it found no candidates
+
+Start from pr.json and pr.diff, then read the code around every change as a whole and look for first- and second-order regressions, then answer.
+
+--
+--append-system-prompt-file
+--
+<tmp>/006/runs/<run-id>/review/instructions.md
+--
+--add-dir
+--
+<tmp>/006/runs/<run-id>/checkout
+--
+--add-dir
+--
+<tmp>/006/runs/<run-id>/skills
+--
+--restricted
+--
+--tools
+--
+Read,Grep,Glob,Bash,ToolSearch
+--
+--allowedTools
+--
+Read Grep Glob Bash(python3 <tmp>/006/runs/<run-id>/skills/s/scripts/x.py:*) ToolSearch mcp__example__get_thing
+--
+--settings
+--
+<tmp>/006/runs/<run-id>/review/settings.json
+--
+--disable-slash-commands
+--
+--permission-mode
+--
+dontAsk
+--
+--permission-prompts
+--
+none
+--
+--output-format
+--
+stream-json
+--
+--verbose
+--
+--json-schema
+--
+{"additionalProperties":false,"properties":{"findings":{"items":{"additionalProperties":false,"properties":{"body":{"type":"string"},"evidence":{"items":{"additionalProperties":false,"properties":{"detail":{"type":"string"},"source":{"type":"string"}},"required":["source","detail"],"type":"object"},"type":"array"},"line_end":{"minimum":1,"type":"integer"},"line_start":{"minimum":1,"type":"integer"},"path":{"type":"string"},"rule":{"enum":["s/S1"],"type":"string"},"severity":{"enum":["P0","P1","P2","P3"],"type":"string"},"symbol":{"type":"string"},"title":{"type":"string"}},"required":["rule","severity","path","line_start","line_end","title","body","evidence"],"type":"object"},"type":"array"},"not_checked":{"items":{"type":"string"},"type":"array"},"sections":{"items":{"additionalProperties":false,"properties":{"markdown":{"type":"string"},"skill":{"enum":["s"],"type":"string"},"tags":{"additionalProperties":false,"properties":{"alerts":{"items":{"type":"string"},"type":"array"},"entry_points":{"items":{"type":"string"},"type":"array"},"services":{"items":{"type":"string"},"type":"array"},"tickets":{"items":{"type":"string"},"type":"array"}},"required":[],"type":"object"},"title":{"type":"string"}},"required":["skill","title","markdown","tags"],"type":"object"},"type":"array"},"summary":{"type":"string"}},"required":["summary","findings","sections","not_checked"],"type":"object"}
+--
+--no-session-persistence
+--
+--max-budget-usd
+--
+1
+--
+--model
+--
+m
+--
+--effort
+--
+xhigh
+--
+== review environment
+CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
+CLAUDE_CONFIG_DIR=<tmp>/005
+EXAMPLE_X=1
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_TERMINAL_PROMPT=0
+SHELL=/bin/zsh
+TMPDIR=<tmp>/006/runs/<run-id>/tmp
+VIDAN_CHECKOUT=<tmp>/006/runs/<run-id>/checkout
+VIDAN_CONTEXT=<tmp>/006/runs/<run-id>/context
+VIDAN_GIT_DIR=<tmp>/002/.git
+VIDAN_MERGE_BASE=<commit>
+VIDAN_REVIEW_AT=2026-11-17T12:00:00Z
+ZDOTDIR=<tmp>/006/runs/<run-id>/zdot
+== review policy.json
+{
+  "roots": [
+    "<tmp>/006/runs/<run-id>/context",
+    "<tmp>/006/runs/<run-id>/checkout",
+    "<tmp>/006/runs/<run-id>/skills"
+  ],
+  "tools": [
+    "Read",
+    "Grep",
+    "Glob",
+    "Bash",
+    "ToolSearch",
+    "StructuredOutput"
+  ],
+  "scripts": [
+    {
+      "path": "<tmp>/006/runs/<run-id>/skills/s/scripts/x.py",
+      "sha256": "<sha>"
+    }
+  ],
+  "mcp": {
+    "mcp__example__get_thing": {
+      "id": {
+        "match": "EX-[0-9]+",
+        "required": true
+      }
+    }
+  },
+  "log": "<tmp>/006/runs/<run-id>/review/guard.jsonl"
+}
+== review settings.json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "/usr/bin/true guard <tmp>/006/runs/<run-id>/review/policy.json <sha>",
+            "timeout": 30,
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ]
+  }
+}

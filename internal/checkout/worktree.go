@@ -20,15 +20,17 @@ var shaRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // do. A review restores them from the merge base, at every depth, so that a
 // pull request cannot change what the reviewer is told.
 var (
-	agentFileNames = map[string]bool{"CLAUDE.md": true, "AGENTS.md": true, ".mcp.json": true}
+	agentFileNames = map[string]bool{"claude.md": true, "agents.md": true, ".mcp.json": true}
 	agentDirNames  = map[string]bool{".claude": true, ".cursor": true}
 )
 
 // IsAgentPath reports whether a repository path is one of the agent files:
 // a file named CLAUDE.md, AGENTS.md or .mcp.json, or anything under a
-// directory named .claude or .cursor, at any depth.
+// directory named .claude or .cursor, at any depth. Names are compared
+// without regard to case: on a disk that folds case (macOS's, by default),
+// claude.md is the file the agent opens as CLAUDE.md.
 func IsAgentPath(p string) bool {
-	parts := strings.Split(p, "/")
+	parts := strings.Split(strings.ToLower(p), "/")
 	if agentFileNames[parts[len(parts)-1]] {
 		return true
 	}
@@ -272,4 +274,30 @@ func gitBytes(ctx context.Context, dir string, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.Bytes(), nil
+}
+
+// branchChars are the characters a fix branch's name may hold.
+var branchChars = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,200}$`)
+
+// ValidBranch checks a branch vidan creates: git's rules for a ref name
+// (check-ref-format) within plain characters, and never base, main, master
+// or HEAD.
+func ValidBranch(name, base string) error {
+	bad := func(why string) error { return fmt.Errorf("the branch name %q %s", name, why) }
+	switch {
+	case !branchChars.MatchString(name):
+		return bad("may hold only A-Z, a-z, 0-9, '.', '_', '/' and '-'")
+	case strings.HasPrefix(name, "-") || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") || strings.HasSuffix(name, "."):
+		return bad("may not start with '-' or '/', or end with '/' or '.'")
+	case strings.Contains(name, "..") || strings.Contains(name, "//") || strings.HasSuffix(name, ".lock"):
+		return bad("may not hold '..' or '//', or end with .lock")
+	case name == base || name == "main" || name == "master" || name == "HEAD":
+		return bad("names a branch vidan never writes")
+	}
+	for _, part := range strings.Split(name, "/") {
+		if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return bad("has a part that starts with '.' or ends with .lock")
+		}
+	}
+	return nil
 }

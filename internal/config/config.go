@@ -230,7 +230,8 @@ type GitHub struct {
 
 // Repo configures one watched repository.
 type Repo struct {
-	// Discover lists GitHub search queries, e.g. "is:pr is:open
+	// Discover lists GitHub search queries (none for a repository only
+	// pipelines read, which is never discovered), e.g. "is:pr is:open
 	// user-review-requested:@me". vidan adds the repository's repo: qualifier
 	// to each, and records every pull request they return.
 	Discover []string `yaml:"discover"`
@@ -473,6 +474,12 @@ func (c Config) validate() error {
 	}
 
 	seen := make(map[string]string) // lower-case name → name as written
+	read := map[string]bool{}       // the repositories pipelines read
+	for _, p := range c.Pipelines {
+		for _, r := range p.Repos {
+			read[r] = true
+		}
+	}
 	for _, name := range g.RepoNames() {
 		if !repoName.MatchString(name) {
 			errs = append(errs, fmt.Errorf("github.repos: %q is not owner/name", name))
@@ -488,7 +495,8 @@ func (c Config) validate() error {
 		}
 
 		queries := g.Repos[name].Discover
-		if len(queries) == 0 {
+		if len(queries) == 0 && !read[name] {
+			// A repository only pipelines read needs none: it is never discovered.
 			errs = append(errs, fmt.Errorf("github.repos[%s].discover lists no queries", name))
 		}
 		for i, q := range queries {

@@ -638,7 +638,7 @@ func TestTickIgnoresPipelineEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := event.JobID(at(50), "team-alerts", "g")
+	job := event.JobID(at(50), "team-alerts", "g", event.JobTriage)
 	item := event.Subject{Item: event.ItemRef("alerts", "k1")}
 	add := func(ty event.Type, key string, subject event.Subject, src event.Source, data any) {
 		t.Helper()

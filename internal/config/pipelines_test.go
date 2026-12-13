@@ -1,7 +1,9 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +49,7 @@ pipelines:
     notify: [failed, unknown, impact]
     knowledge: {key: "{labels.alertname}"}
     vars: {dashboard: "https://dash.example.com"}
-    redact: ["x-access-key: (\\S+)"]
+    redact: ["x-api-key: (\\S+)"]
     link_hosts: [chat.example.com, github.com]
     forbidden: [projectx]
     repos: [acme/api]
@@ -72,7 +74,7 @@ pipelines:
           limit: {type: number}
         mcp__chat__send_message:
           channel_id: {value: "C123", required: true}
-          thread_ts: {match: "[0-9]+\\.[0-9]+", required: true}
+          thread_ts: {value: "{ref}", required: true}
           message: {value: "{message}", required: true}
       write_tool: mcp__chat__send_message
 `
@@ -106,9 +108,45 @@ func TestLoadPipelines(t *testing.T) {
 	if c.GitHub.Repos["acme/api"].Base != "main" || p.Delivery.WriteTool != "mcp__chat__send_message" || p.Delivery.Model != "small" {
 		t.Errorf("pipeline = %+v", p)
 	}
+	// A rule's name defaults to its first label.
+	if p.Only[0].Name != "deployment" || p.Match[0].Name != "team" {
+		t.Errorf("rule names = %q, %q", p.Only[0].Name, p.Match[0].Name)
+	}
+	c4, err := Load(writeConfig(t, strings.Replace(pipelineConfig, "only: [{labels: [deployment]", "only: [{name: env, labels: [deployment]", 1)))
+	if err != nil || c4.Pipelines[0].Only[0].Name != "env" {
+		t.Errorf("a named rule = %+v, %v", c4.Pipelines[0].Only, err)
+	}
+	// Tag rules, and the ticket switches.
+	c5, err := Load(writeConfig(t, strings.Replace(strings.Replace(pipelineConfig,
+		"match: [{labels: [team], values: [core]}]", "match: [{tags: [\"Area/Server\", bug]}, {exclude_tags: [Duplicate]}]", 1),
+		"    deliver: dry\n", "    deliver: dry\n    once: true\n    settle: 5m\n    ignore_older: 72h\n    window: {before: 2h, max: 3h}\n", 1)))
+	if err != nil {
+		t.Fatalf("tag rules: %v", err)
+	}
+	if p5 := c5.Pipelines[0]; p5.Match[0].Name != "matching" || p5.Match[1].Name != "" || !p5.Once ||
+		p5.Settle != Span(5*time.Minute) || p5.IgnoreOlder != Span(72*time.Hour) || p5.Window.Max != Span(3*time.Hour) {
+		t.Errorf("tag rules = %+v", p5)
+	}
+	// A repository only a pipeline reads needs no discovery queries; one no
+	// pipeline reads does.
+	readOnly := strings.Replace(pipelineConfig, "      base: main\n", "      base: main\n    acme/web:\n      local_dir: /tmp/acme-web\n      base: main\n", 1)
+	if _, err := Load(writeConfig(t, strings.Replace(readOnly, "repos: [acme/api]", "repos: [acme/api, acme/web]", 1))); err != nil {
+		t.Errorf("a repository only a pipeline reads: %v", err)
+	}
+	if _, err := Load(writeConfig(t, readOnly)); err == nil || !strings.Contains(err.Error(), "github.repos[acme/web].discover lists no queries") {
+		t.Errorf("a repository nothing reads or discovers: %v", err)
+	}
+	// Thread mode: the overview replies in the thread of the item's message.
+	thread := strings.Replace(strings.Replace(pipelineConfig, "      env: {DATA_ACCOUNT: me}\n",
+		"      env: {DATA_ACCOUNT: me}\n      tools: [mcp__chat__read_channel]\n      tool_args:\n        mcp__chat__read_channel:\n          channel_id: {value: \"C123\", required: true}\n", 1),
+		"      write_tool: mcp__chat__send_message\n",
+		"      write_tool: mcp__chat__send_message\n      thread: true\n      link: {tool: mcp__chat__read_channel, url: \"https://chat.example.com/archives/C123/p{ref_digits}\"}\n      find:\n        skills: [alert-find]\n        model: small\n        timeout: 1m\n        max_budget_usd: 0.5\n        tools: [mcp__chat__read_channel]\n        tool_args:\n          mcp__chat__read_channel:\n            channel_id: {value: \"C123\", required: true}\n", 1)
+	if c6, err := Load(writeConfig(t, thread)); err != nil || !c6.Pipelines[0].Delivery.Thread || c6.Pipelines[0].Delivery.Find.Model != "small" {
+		t.Errorf("thread mode: %v", err)
+	}
 	// Notify defaults to failed and unknown.
 	c2, err := Load(writeConfig(t, strings.Replace(pipelineConfig, "    notify: [failed, unknown, impact]\n", "", 1)))
-	if err != nil || strings.Join(c2.Pipelines[0].Notify, ",") != "failed,unknown" {
+	if err != nil || strings.Join(c2.Pipelines[0].Notify, ",") != "failed,unknown,answered" {
 		t.Errorf("notify default = %v, %v", c2.Pipelines[0].Notify, err)
 	}
 	// A knowledge directory, read-only, is made absolute.
@@ -130,18 +168,17 @@ func TestLoadPipelinesRefuses(t *testing.T) {
 		"source unused":            {"    source: alerts\n", "    source: other\n", "used by no pipeline"},
 		"pipeline name with a dot": {"name: core-alerts", "name: core.alerts", "may hold only a-z"},
 		"pipeline name too long":   {"name: core-alerts", "name: " + strings.Repeat("a", 21), "may hold only a-z"},
-		"fix stage":                {"    deliver: dry\n", "    deliver: dry\n    fix: {repos: [acme/api]}\n", "fix stages come with a later version"},
 		"no deliver":               {"    deliver: dry\n", "", "use off, dry or on"},
 		"deliver yes":              {"deliver: dry", "deliver: yes", "use off, dry or on"},
 		"no budget":                {"    budget: {count: 60, interval: 24h}\n", "", "budget needs a positive count"},
 		"unlimited budget":         {"count: 60, interval", "count: -1, interval", "budget needs a positive count"},
 		"no verdicts":              {"    verdicts: {impact: \"R\", degraded: \"O\", noise: \"Y\", recovered: \"G\"}\n", "", "verdicts lists none"},
 		"reserved verdict":         {"impact: \"R\",", "failed: \"R\", impact: \"R\",", "a kind vidan uses itself"},
-		"notify unknown":           {"notify: [failed, unknown, impact]", "notify: [failed, posted]", "neither failed, unknown nor one of the verdicts"},
+		"notify unknown":           {"notify: [failed, unknown, impact]", "notify: [failed, posted]", "neither failed, unknown, answered, fix (with a fix block) nor one of the verdicts"},
 		"knowledge key":            {`key: "{labels.alertname}"`, `key: "{whatever}"`, "use {group}, {source} or {labels.<name>}"},
 		"knowledge key text":       {`key: "{labels.alertname}"`, `key: "a/{group}"`, "literal parts"},
 		"knowledge dir unstated":   {`knowledge: {key: "{labels.alertname}"}`, `knowledge: {key: "{labels.alertname}", dir: /tmp/k}`, "read_only is required"},
-		"bad redact":               {`redact: ["x-access-key: (\\S+)"]`, `redact: ["("]`, "redact[0]"},
+		"bad redact":               {`redact: ["x-api-key: (\\S+)"]`, `redact: ["("]`, "redact[0]"},
 		"bad link host":            {"link_hosts: [chat.example.com", "link_hosts: [Chat.Example.com", "not a lower-case host name"},
 		"empty forbidden":          {"forbidden: [projectx]", `forbidden: [" "]`, "forbidden[0] is empty"},
 		"repo not watched":         {"repos: [acme/api]", "repos: [acme/web]", "is not one of github.repos"},
@@ -168,13 +205,42 @@ func TestLoadPipelinesRefuses(t *testing.T) {
 		"read tool placeholder": {`channel_id: {value: "C123", required: true}
           oldest`, `channel_id: {value: "{ref}", required: true}
           oldest`, "is not a placeholder this tool may use"},
-		"message cap too big": {"      write_tool: mcp__chat__send_message\n", "      write_tool: mcp__chat__send_message\n      message_cap: 9000\n", "message_cap 9000"},
-		"note placeholder":    {"    deliver: dry\n", "    deliver: dry\n    notes: {repeat: \"again {count}\"}\n", "{count} is not one of its placeholders"},
-		"note names vidan":    {"    deliver: dry\n", "    deliver: dry\n    notes: {skip: \"Vidan skipped {reason}\"}\n", "which vidan never writes"},
-		"note forbidden word": {"    deliver: dry\n", "    deliver: dry\n    notes: {skip: \"ProjectX skipped {reason}\"}\n", "projectx"},
-		"no claude":           {"  claude:\n    bin: /usr/local/bin/claude", "  claudex:\n    bin: /usr/local/bin/claude", "field claudex not found"},
-		"no skills dir":       {"  skills_dir: /tmp/skills\n", "", "need review.skills_dir"},
-		"concurrency":         {"sources:\n", "max_concurrent_runs: 20\nsources:\n", "max_concurrent_runs 20"},
+		"message cap too big":          {"      write_tool: mcp__chat__send_message\n", "      write_tool: mcp__chat__send_message\n      message_cap: 9000\n", "message_cap 9000"},
+		"note placeholder":             {"    deliver: dry\n", "    deliver: dry\n    notes: {repeat: \"again {count}\"}\n", "{count} is not one of its placeholders"},
+		"note names vidan":             {"    deliver: dry\n", "    deliver: dry\n    notes: {skip: \"Vidan skipped {reason}\"}\n", "which vidan never writes"},
+		"note forbidden word":          {"    deliver: dry\n", "    deliver: dry\n    notes: {skip: \"ProjectX skipped {reason}\"}\n", "projectx"},
+		"no claude":                    {"  claude:\n    bin: /usr/local/bin/claude", "  claudex:\n    bin: /usr/local/bin/claude", "field claudex not found"},
+		"no skills dir":                {"  skills_dir: /tmp/skills\n", "", "need review.skills_dir"},
+		"concurrency":                  {"sources:\n", "max_concurrent_runs: 20\nsources:\n", "max_concurrent_runs 20"},
+		"max_age below polling":        {"    env: {ALERTS_URL", "    every: 20m\n    timeout: 1m\n    env: {ALERTS_URL", "max_age 30m0s is shorter than twice its source's every (20m0s)"},
+		"write tool match":             {`thread_ts: {value: "{ref}", required: true}`, `thread_ts: {match: "[0-9.]+", required: true}`, "thread_ts: every argument of a write tool is a required value"},
+		"title placeholder":            {"      write_tool: mcp__chat__send_message\n", "      write_tool: mcp__chat__send_message\n      title: \"{labels.alertname} {who}\"\n", "{who} is not one of its placeholders"},
+		"title link no link":           {"      write_tool: mcp__chat__send_message\n", "      write_tool: mcp__chat__send_message\n      title: \"[alert]({link})\"\n", "uses {link}, which needs delivery.link"},
+		"title names vidan":            {"      write_tool: mcp__chat__send_message\n", "      write_tool: mcp__chat__send_message\n      title_missing: \"vidan {url}\"\n", "which vidan never writes"},
+		"link tool":                    {"      write_tool: mcp__chat__send_message\n", "      write_tool: mcp__chat__send_message\n      link: {tool: mcp__chat__read_channel, url: \"https://chat.example.com/p{ref_digits}\"}\n", "is not one of the investigation's tools"},
+		"link not https":               {"      write_tool: mcp__chat__send_message\n", "      write_tool: mcp__chat__send_message\n      link: {tool: mcp__data__q, url: \"http://chat.example.com/{ref}\"}\n", "is not an https URL"},
+		"rule name":                    {"only: [{labels: [deployment]", "only: [{name: \"a b\", labels: [deployment]", "name \"a b\" may hold only"},
+		"only value names vidan":       {"values: [prod]", "values: [prod, vidan-x]", "only[0] holds \"vidan\""},
+		"only name forbidden":          {"only: [{labels: [deployment]", "only: [{name: projectx, labels: [deployment]", "only[0] holds \"projectx\""},
+		"rule of two kinds":            {"only: [{labels: [deployment]", "only: [{tags: [bug], labels: [deployment]", "only[0] needs labels and values, tags, or exclude_tags: one of the three"},
+		"rule labels no values":        {"match: [{labels: [team], values: [core]}]", "match: [{labels: [team]}]", "match[0] needs labels and values"},
+		"empty tag":                    {"match: [{labels: [team], values: [core]}]", "match: [{tags: [\"\"]}]", "match[0]: tag 0 is empty"},
+		"tag with spaces around":       {"match: [{labels: [team], values: [core]}]", "match: [{exclude_tags: [\" bug\"]}]", "has spaces around it"},
+		"only tag names vidan":         {"only: [{labels: [deployment], values: [prod]}]", "only: [{tags: [vidan-x]}]", "only[0] holds \"vidan\""},
+		"only exclude forbidden":       {"only: [{labels: [deployment], values: [prod]}]", "only: [{exclude_tags: [ProjectX]}]", "only[0] holds \"projectx\""},
+		"pass_env reserved":            {"    env: {ALERTS_URL", "    pass_env: [HOME]\n    env: {ALERTS_URL", "pass_env[0]: HOME is set by vidan"},
+		"pass_env bad name":            {"    env: {ALERTS_URL", "    pass_env: [A-KEY]\n    env: {ALERTS_URL", "is not a variable name"},
+		"pass_env and env":             {"    env: {ALERTS_URL", "    pass_env: [ALERTS_URL]\n    env: {ALERTS_URL", "ALERTS_URL is also in env"},
+		"settle too long":              {"    deliver: dry\n", "    deliver: dry\n    settle: 48h\n", "settle 2d must be between 0 and 24h"},
+		"ignore_older not over settle": {"    deliver: dry\n", "    deliver: dry\n    settle: 10m\n    ignore_older: 5m\n", "longer than settle"},
+		"thread without link":          {"      write_tool: mcp__chat__send_message\n", "      write_tool: mcp__chat__send_message\n      thread: true\n", "thread needs delivery.link"},
+		"thread without ref": {"          thread_ts: {value: \"{ref}\", required: true}\n          message: {value: \"{message}\", required: true}\n      write_tool: mcp__chat__send_message\n",
+			"          message: {value: \"{message}\", required: true}\n      write_tool: mcp__chat__send_message\n      thread: true\n",
+			"thread needs one required argument of the write tool whose value is exactly {ref}"},
+		"find without thread":        {"      write_tool: mcp__chat__send_message\n", "      write_tool: mcp__chat__send_message\n      find:\n        skills: [alert-find]\n        model: small\n        timeout: 1m\n        max_budget_usd: 0.5\n        tools: [mcp__chat__read_channel]\n        tool_args:\n          mcp__chat__read_channel:\n            channel_id: {value: \"C123\", required: true}\n", "find is for thread mode only"},
+		"find writes":                {"      write_tool: mcp__chat__send_message\n", "      write_tool: mcp__chat__send_message\n      thread: true\n      find:\n        skills: [alert-find]\n        model: small\n        timeout: 1m\n        max_budget_usd: 0.5\n        tools: [mcp__chat__send_message]\n        tool_args:\n          mcp__chat__send_message:\n            channel_id: {value: \"C123\", required: true}\n", "find.tools lists the write tool"},
+		"find without the link tool": {"      write_tool: mcp__chat__send_message\n", "      write_tool: mcp__chat__send_message\n      thread: true\n      link: {tool: mcp__chat__read_channel, url: \"https://chat.example.com/p{ref_digits}\"}\n      find:\n        skills: [alert-find]\n        model: small\n        timeout: 1m\n        max_budget_usd: 0.5\n        tools: [mcp__chat__other]\n        tool_args:\n          mcp__chat__other:\n            channel_id: {value: \"C123\", required: true}\n", "does not list the link's tool mcp__chat__read_channel"},
+		"window max short":           {"    deliver: dry\n", "    deliver: dry\n    window: {max: 10s}\n", "max is at least 1m"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !strings.Contains(pipelineConfig, tt.old) {
@@ -217,5 +283,82 @@ func TestVerdictKindLength(t *testing.T) {
 	long = strings.Replace(long, "impact: \"R\",", strings.Repeat("v", 20)+": \"R\", impact: \"R\",", 1)
 	if _, err := Load(writeConfig(t, long)); err == nil || !strings.Contains(err.Error(), "over 40 characters") {
 		t.Errorf("Load = %v, want the 41-character kind refused", err)
+	}
+}
+
+// fixBlock is a valid fix block for pipelineConfig's pipeline.
+const fixBlock = `    fix:
+      repo: acme/api
+      publish: "off"
+      branch: "{labels.alertname|kebab}-{occurred|01-02-15h-04m}"
+      commands: [[~/sdk/go/bin/go, test], [/usr/local/bin/gofmt, -l]]
+      allow_read: [~/sdk/go]
+      allowed_domains: [metrics.example.com]
+      sensitive_paths: [".github/**", go.mod]
+      author: {name: Ada, email: ada@example.com}
+      trailer: "Co-Authored-By: A Model <noreply@example.com>"
+      pr: {footer: "From [the alert]({alert}) and [its triage]({report})."}
+      stages:
+        fix: {skills: [alert-fix], model: big, timeout: 40m, max_budget_usd: 8, env: {GOCACHE: "{cache}/go"}}
+        review: {skills: [fix-review], model: big, timeout: 15m, max_budget_usd: 4}
+        rework: {skills: [fix-rework], model: big, timeout: 20m, max_budget_usd: 5}
+`
+
+func TestLoadFix(t *testing.T) {
+	with := func(block string) string {
+		return strings.Replace(pipelineConfig, "    deliver: dry\n", "    deliver: dry\n"+block, 1)
+	}
+	c, err := Load(writeConfig(t, strings.Replace(with(fixBlock), "notify: [failed, unknown, impact]", "notify: [failed, fix]", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := c.Pipelines[0].Fix
+	home, _ := os.UserHomeDir()
+	if f.Gate != "confidence" || !slices.Equal(f.ReviewTypes, []string{"code bug"}) || f.Lines.Pushed == "" || f.PR.NotReviewed == "" ||
+		f.Commands[0][0] != filepath.Join(home, "sdk/go/bin/go") || f.AllowRead[0] != filepath.Join(home, "sdk/go") || len(f.SensitiveLines) != 1 {
+		t.Errorf("fix = %+v", f)
+	}
+	for name, tt := range map[string]struct{ old, new, want string }{
+		"repo not the pipeline's":  {"repo: acme/api", "repo: acme/web", "repo \"acme/web\" is not one of the pipeline's repos"},
+		"publish missing":          {"      publish: \"off\"\n", "", "publish \"\": use off or on"},
+		"gate":                     {"      publish: \"off\"\n", "      publish: \"off\"\n      gate: fix_wanted\n", "gate \"fix_wanted\""},
+		"no branch":                {"      branch: \"{labels.alertname|kebab}-{occurred|01-02-15h-04m}\"\n", "", "fix.branch is required"},
+		"branch placeholder":       {"{occurred|01-02-15h-04m}", "{when}", "{when} is not one of its placeholders"},
+		"branch filter":            {"{labels.alertname|kebab}", "{labels.alertname|upper}", "the only filter is |kebab"},
+		"branch layout":            {"{occurred|01-02-15h-04m}", "{occurred}", "needs a Go time layout"},
+		"branch layout digit":      {"{occurred|01-02-15h-04m}", "{occurred|1-2}", "needs a Go time layout"},
+		"branch layout pm":         {"{occurred|01-02-15h-04m}", "{occurred|01-02-03pm}", "needs a Go time layout"},
+		"branch literal":           {"-{occurred", " x-{occurred", "its literal parts may hold only"},
+		"branch names vidan":       {"-{occurred", "-vidan-{occurred", "holds \"vidan\""},
+		"no commands":              {"      commands: [[~/sdk/go/bin/go, test], [/usr/local/bin/gofmt, -l]]\n", "", "commands lists none"},
+		"git command":              {"[/usr/local/bin/gofmt, -l]", "[/usr/bin/git, status]", "starts git"},
+		"relative command":         {"[/usr/local/bin/gofmt, -l]", "[gofmt, -l]", "absolute, clean program path"},
+		"bad domain":               {"[metrics.example.com]", "[\"https://metrics.example.com\"]", "not a lower-case host name"},
+		"sensitive path escape":    {"[\".github/**\", go.mod]", "[\"../x\"]", "is not a repository path"},
+		"bad sensitive line":       {"      author:", "      sensitive_lines: [\"(\"]\n      author:", "sensitive_lines[0]"},
+		"no author":                {"      author: {name: Ada, email: ada@example.com}\n", "", "author needs a name and an email"},
+		"trailer names vidan":      {"A Model <noreply", "vidan <noreply", "trailer holds \"vidan\""},
+		"footer placeholder":       {"its triage]({report})", "its triage]({run})", "{run} is not one of its placeholders"},
+		"line placeholder":         {"      stages:", "      lines: {pushed: \"pushed {sha}\"}\n      stages:", "{sha} is not one of its placeholders"},
+		"review without rework":    {"        rework: {skills: [fix-rework], model: big, timeout: 20m, max_budget_usd: 5}\n", "", "review and rework come together"},
+		"fix stage with MCP":       {"env: {GOCACHE: \"{cache}/go\"}}", "env: {GOCACHE: \"{cache}/go\"}, tools: [mcp__chat__read_channel], tool_args: {mcp__chat__read_channel: {channel_id: {value: C1, required: true}}}}", "a fix session calls no MCP tool"},
+		"env placeholder":          {"\"{cache}/go\"", "\"{home}/go\"", "{home} is not a placeholder here"},
+		"fix stage without budget": {"timeout: 40m, max_budget_usd: 8,", "timeout: 40m,", "stages.fix.max_budget_usd is required"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(fixBlock, tt.old) {
+				t.Fatalf("the fix block has no %q", tt.old)
+			}
+			_, err := Load(writeConfig(t, with(strings.Replace(fixBlock, tt.old, tt.new, 1))))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Load = %v, want an error saying %q", err, tt.want)
+			}
+		})
+	}
+	// Without a review stage, nothing is reviewed.
+	noReview := strings.Replace(strings.Replace(fixBlock, "        review: {skills: [fix-review], model: big, timeout: 15m, max_budget_usd: 4}\n", "", 1),
+		"        rework: {skills: [fix-rework], model: big, timeout: 20m, max_budget_usd: 5}\n", "", 1)
+	if c, err := Load(writeConfig(t, with(noReview))); err != nil || len(c.Pipelines[0].Fix.ReviewTypes) != 0 {
+		t.Errorf("no review stage: %v", err)
 	}
 }

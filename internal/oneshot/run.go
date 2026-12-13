@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/stuparm/vidan/internal/checkout"
 	"github.com/stuparm/vidan/internal/github"
+	"github.com/stuparm/vidan/internal/session"
 	"github.com/stuparm/vidan/internal/skillset"
 )
 
@@ -43,7 +43,7 @@ type Run struct {
 	// GitDir is the local clone's git directory, which holds the history.
 	GitDir string
 
-	lock *runLock
+	lock *session.Lock
 }
 
 // Input is what Prepare needs.
@@ -62,10 +62,6 @@ type Input struct {
 	// Set is copied into the run, when it has skills.
 	Set skillset.Set
 }
-
-// plainPath matches a path the hook command, the CLI's tool rules and the
-// guard can all take as one plain word.
-var plainPath = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 
 // RunID names a run: when it was prepared, the repository, the number and
 // the head, so that a directory listing reads in time order.
@@ -92,7 +88,7 @@ func Prepare(ctx context.Context, in Input) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
-	if !plainPath.MatchString(runs) {
+	if !session.PlainPath.MatchString(runs) {
 		return Run{}, fmt.Errorf("the state directory %s has a character other than letters, digits and _@%%+=:,./-, which a review's tool rules cannot hold", runs)
 	}
 	id := in.ID
@@ -107,16 +103,28 @@ func Prepare(ctx context.Context, in Input) (Run, error) {
 	defer func() {
 		if !prepared { // nothing of a run that never ran is kept
 			_ = os.RemoveAll(r.Dir)
-			r.lock.release()
+			r.lock.Release()
 		}
 	}()
 
+	// The clone lock: a pipeline's job, in this process or another, adds
+	// and removes worktrees of the same clone.
+	unlock, err := checkout.LockClone(ctx, in.LocalDir)
+	if err != nil {
+		return Run{}, err
+	}
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
 	wts, err := checkout.WorktreesUnder(ctx, in.LocalDir, runs)
 	if err != nil {
 		return Run{}, err
 	}
 	for _, wt := range wts {
-		if live(filepath.Dir(wt)) {
+		if session.Live(filepath.Dir(wt)) {
 			continue
 		}
 		if err := checkout.RemoveWorktree(ctx, in.LocalDir, wt); err != nil {
@@ -130,7 +138,7 @@ func Prepare(ctx context.Context, in Input) (Run, error) {
 	}
 	if len(in.Set.Skills) > 0 {
 		r.Skills = filepath.Join(r.Dir, "skills")
-		if err := copySkills(in.Set, r.Skills); err != nil {
+		if err := session.CopySkills(in.Set, r.Skills); err != nil {
 			return Run{}, err
 		}
 	}
@@ -156,6 +164,8 @@ func Prepare(ctx context.Context, in Input) (Run, error) {
 	if err := checkout.AddWorktree(ctx, in.LocalDir, r.Checkout, head, r.MergeBase); err != nil {
 		return Run{}, err
 	}
+	unlock()
+	locked = false
 	if err := writeContext(r, in, diff, commits); err != nil {
 		_ = r.removeWorktree(context.WithoutCancel(ctx))
 		return Run{}, err
@@ -170,7 +180,7 @@ func Prepare(ctx context.Context, in Input) (Run, error) {
 func (r Run) Cleanup(ctx context.Context) error {
 	err := r.removeWorktree(ctx)
 	if err == nil {
-		r.lock.release()
+		r.lock.Release()
 	}
 	return err
 }
@@ -179,6 +189,11 @@ func (r Run) removeWorktree(ctx context.Context) error {
 	if _, err := os.Stat(r.Checkout); err != nil {
 		return nil
 	}
+	unlock, err := checkout.LockClone(ctx, r.LocalDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return checkout.RemoveWorktree(ctx, r.LocalDir, r.Checkout)
 }
 

@@ -86,17 +86,19 @@ func (s *State) apply(e event.Event) error {
 type Changes struct {
 	Events []event.Event
 	Data   map[string][]byte
+	// N is the number of each answered item's last event, counting Events.
+	N      map[string]int
 	misses map[string]int
 }
 
 // Changes compares a complete answer with s. An item that is new, or back
 // after it was gone, is seen; one with another version is changed (nothing
-// else counts: a new title, labels or data under the same version write
+// else counts: a new title, labels, tags or data under the same version write
 // nothing); one the answer misses MissesToGone times in a row is gone. An
 // item the answer has but dropped (Answer.Unreadable) is not missed. s is
 // not changed: Commit applies the changes once they are in the journal.
 func (s *State) Changes(a Answer, at time.Time) (Changes, error) {
-	c := Changes{Data: map[string][]byte{}, misses: map[string]int{}}
+	c := Changes{Data: map[string][]byte{}, N: make(map[string]int, len(a.Items)), misses: map[string]int{}}
 	inAnswer := make(map[string]bool, len(a.Items))
 	for _, it := range a.Items {
 		inAnswer[it.Key] = true
@@ -108,16 +110,18 @@ func (s *State) Changes(a Answer, at time.Time) (Changes, error) {
 		case k.version != it.Version:
 			typ = event.TypeItemChanged
 		default:
+			c.N[it.Key] = k.n
 			continue
 		}
 		n := 1
 		if k != nil {
 			n = k.n + 1
 		}
+		c.N[it.Key] = n
 		p := event.Item{
 			Source: s.source, Key: it.Key, N: n, Version: it.Version, Group: it.Group, Title: it.Title,
 			URL: it.URL, OccurredAt: it.OccurredAt, EndedAt: it.EndedAt, Labels: it.Labels,
-			Brief: it.Brief, Skip: it.Skip, HeldBy: it.HeldBy,
+			Tags: it.Tags, Brief: it.Brief, Skip: it.Skip, HeldBy: it.HeldBy,
 		}
 		if it.Data != nil {
 			sum := sha256.Sum256(it.Data)

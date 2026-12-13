@@ -41,6 +41,8 @@ type Item struct {
 	OccurredAt time.Time         `json:"occurred_at"`
 	EndedAt    *time.Time        `json:"ended_at,omitempty"`
 	Labels     map[string]string `json:"labels,omitempty"`
+	// Tags are names the item carries, without values (a ticket's labels).
+	Tags []string `json:"tags,omitempty"`
 	// Brief is the item's one-line description for notes about it.
 	Brief string `json:"brief,omitempty"`
 	// Skip is the source's reason to leave the item alone, if it has one.
@@ -89,13 +91,54 @@ const (
 	TypeDeliveryStarted Type = "delivery.started"
 	// TypeDeliveryFinished: the delivery ended.
 	TypeDeliveryFinished Type = "delivery.finished"
+	// TypeFixPushed: vidan pushed a fix's branch (a person opens the pull
+	// request): the branch now holds the job's fix commits.
+	TypeFixPushed Type = "fix.pushed"
+	// TypeFixStarted: a delivered triage's fix began. Its job finished
+	// before: the fix runs on in the pipeline's fix lane.
+	TypeFixStarted Type = "fix.started"
+	// TypeFixFinished: the fix ended. A fix.started without one was cut
+	// short (it is ended as abandoned at the daemon's next start).
+	TypeFixFinished Type = "fix.finished"
 )
+
+// FixAbandoned is the status of a fix the daemon stopped (or was killed)
+// while it ran.
+const FixAbandoned = "abandoned"
+
+// FixStarted is the payload of TypeFixStarted.
+type FixStarted struct {
+	N        int    `json:"n"`
+	Pipeline string `json:"pipeline"`
+	Group    string `json:"group"`
+	Repo     string `json:"repo"`
+	Branch   string `json:"branch,omitempty"`
+}
+
+// FixFinished is the payload of TypeFixFinished.
+type FixFinished struct {
+	N        int      `json:"n"`
+	Pipeline string   `json:"pipeline"`
+	Group    string   `json:"group"`
+	Status   string   `json:"status"` // committed, pushed, exists, held, would_publish, skipped, failed, abandoned
+	Reason   string   `json:"reason,omitempty"`
+	Repo     string   `json:"repo,omitempty"`
+	Branch   string   `json:"branch,omitempty"`
+	URL      string   `json:"url,omitempty"` // where the pull request is opened, or the one that exists
+	Number   int      `json:"number,omitempty"`
+	Commits  []string `json:"commits,omitempty"`
+	CostUSD  float64  `json:"cost_usd,omitempty"`
+	// Line is what came of the fix line (a Delivery... status; empty: none
+	// was posted), LineURL where it went.
+	Line    string `json:"line,omitempty"`
+	LineURL string `json:"line_url,omitempty"`
+}
 
 // PipelineTypes are the event types of sources and pipelines.
 var PipelineTypes = []Type{
 	TypeItemSeen, TypeItemChanged, TypeItemGone,
 	TypeJobQueued, TypeJobSkipped, TypeJobStarted, TypeJobFinished,
-	TypeStageFinished, TypeDeliveryStarted, TypeDeliveryFinished,
+	TypeStageFinished, TypeDeliveryStarted, TypeDeliveryFinished, TypeFixPushed, TypeFixStarted, TypeFixFinished,
 }
 
 // ReviewLaneSkips are the event types the review lane's readers (the
@@ -118,12 +161,17 @@ const (
 	SkipOutOfScope = "out_of_scope" // the pipeline's only rules leave it out
 	SkipOverBudget = "over_budget"  // the pipeline's budget is spent for now
 	SkipQueueFull  = "queue_full"   // the pipeline's queue is full
+	SkipNoReport   = "no_report"    // a repeat note with no report of the group to refer to
 )
 
 // Stages of a job.
 const (
 	StageInvestigate = "investigate"
+	StageFind        = "find" // a note's search for the item's own message, in thread mode
 	StageDeliver     = "deliver"
+	StageFix         = "fix"    // a write-mode session fixes the cause in the job's worktree
+	StageReview      = "review" // a read-only session reviews the fix
+	StageRework      = "rework" // one more write-mode session on the review's findings
 )
 
 // Job and stage statuses.
@@ -156,6 +204,7 @@ const (
 	DeliverReport = "report" // a triage job's report
 	DeliverRepeat = "repeat" // the note that a group fired again
 	DeliverSkip   = "skip"   // the note that an item is out of scope
+	DeliverFix    = "fix"    // the fix line, where the report went
 )
 
 // Delivery modes, levels and statuses.
@@ -198,6 +247,8 @@ type JobQueued struct {
 	Requeue string `json:"requeue,omitempty"`
 	// Of is the job whose report a note refers to.
 	Of string `json:"of,omitempty"`
+	// Reason says why a skip note's items are out of the pipeline's scope.
+	Reason string `json:"reason,omitempty"`
 }
 
 // JobSkipped is the payload of TypeJobSkipped.
@@ -297,12 +348,24 @@ type DeliveryFinished struct {
 	Status  string `json:"status"` // a Delivery... status
 	Ref     string `json:"ref,omitempty"`
 	URL     string `json:"url,omitempty"`
-	Reason  string `json:"reason,omitempty"`
+	// Thread is the thread the text replied in (the item's own message in
+	// thread mode, the overview for a note); empty for a new message.
+	Thread string `json:"thread,omitempty"`
+	Reason string `json:"reason,omitempty"`
 	// AllowedWrites counts the write calls the guard let through.
 	AllowedWrites int     `json:"allowed_writes"`
 	CostUSD       float64 `json:"cost_usd,omitempty"`
 	Turns         int     `json:"turns,omitempty"`
 	DurationMS    int64   `json:"duration_ms,omitempty"`
+}
+
+// FixPushed is the payload of TypeFixPushed.
+type FixPushed struct {
+	N      int    `json:"n"`
+	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
+	SHA    string `json:"sha"` // the branch's head: the last fix commit
+	URL    string `json:"url"` // where a person opens the pull request
 }
 
 // ItemKey keys the nth event of a source's item.
@@ -325,11 +388,13 @@ func seqKey(scope string, n int, ids ...string) string {
 }
 
 // JobID names a job, like a run ID: the UTC time, the pipeline, the group,
-// and six hex digits of a hash of all three in full. Only [a-z0-9-] and the
+// and six hex digits of a hash of these in full and the job's kind (one poll
+// can queue a triage and a note of the same group). Only [a-z0-9-] and the
 // time's T and Z: the ID is a directory name and goes into commands.
-func JobID(at time.Time, pipeline, group string) string {
+func JobID(at time.Time, pipeline, group, kind string) string {
 	at = at.UTC()
-	sum := sha256.Sum256([]byte(strconv.Itoa(len(pipeline)) + ":" + pipeline + "\x00" + group + "\x00" + strconv.FormatInt(at.UnixNano(), 10)))
+	sum := sha256.Sum256([]byte(strconv.Itoa(len(pipeline)) + ":" + pipeline + "\x00" + strconv.Itoa(len(group)) + ":" + group +
+		"\x00" + kind + "\x00" + strconv.FormatInt(at.UnixNano(), 10)))
 	return at.Format("20060102T150405Z") + "-" + slug(pipeline, 20) + "-" + slug(group, 24) + "-" + hex.EncodeToString(sum[:3])
 }
 

@@ -13,6 +13,8 @@ import (
 
 	"github.com/stuparm/vidan/internal/checkout"
 	"github.com/stuparm/vidan/internal/github"
+	"github.com/stuparm/vidan/internal/job"
+	"github.com/stuparm/vidan/internal/session"
 )
 
 func gitIn(t *testing.T, dir string, args ...string) string {
@@ -132,7 +134,7 @@ func TestPrepareLeavesLiveRunsAlone(t *testing.T) {
 	}
 	// A run that died (its lock released, its worktree left) is cleaned up
 	// by the next Prepare.
-	b.lock.release()
+	b.lock.Release()
 	c, err := prepareIn(t, state, clone, base, head, now.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +153,7 @@ func TestPrepareLeavesLiveRunsAlone(t *testing.T) {
 			t.Errorf("a second Cleanup: %v", err)
 		}
 	}
-	if live(a.Dir) || live(c.Dir) {
+	if session.Live(a.Dir) || session.Live(c.Dir) {
 		t.Error("a cleaned-up run still holds its lock")
 	}
 }
@@ -228,5 +230,35 @@ func TestPrepareFailureLeavesNothing(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(filepath.Join(state, "runs")); len(entries) != 0 {
 		t.Errorf("a failed Prepare left %d run directories", len(entries))
+	}
+}
+
+// TestPrepareLeavesALiveJob: a review's Prepare, sweeping the worktrees of
+// dead runs, leaves a live pipeline job's worktree in the same runs/ alone
+// (the sweep of dead runs' worktrees is tested with reviews).
+func TestPrepareLeavesALiveJob(t *testing.T) {
+	clone, base, head := newClone(t)
+	state := t.TempDir()
+	d, err := job.Prepare(context.Background(), state, "20261208T100000Z-core-g-abcdef",
+		[]job.Repo{{Name: "acme/api", LocalDir: clone, Base: "main", URL: clone}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := d.Worktrees[0].Path
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	pr := github.PullRequest{Number: 42, Title: "feat", State: "open", HTMLURL: "https://github.com/acme/api/pull/42",
+		User: github.User{Login: "dev"}, Head: github.Branch{Ref: "feature", SHA: head}, Base: github.Branch{Ref: "main", SHA: base}}
+	in := Input{StateDir: state, Repo: "acme/api", PR: pr, Target: Target{Kind: KindOpen, At: now, AtFrom: AtNow},
+		LocalDir: clone, Version: "test", Now: now}
+	run, err := Prepare(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("the live job's worktree was removed: %v", err)
+	}
+	_ = run.Cleanup(context.Background())
+	if err := d.Cleanup(context.Background()); err != nil {
+		t.Error(err)
 	}
 }
