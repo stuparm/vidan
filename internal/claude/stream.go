@@ -128,6 +128,7 @@ func Run(ctx context.Context, inv Invocation) (Init, Result, error) {
 	// descendants first (killTree). WaitDelay's own kill comes later still.
 	exited := make(chan struct{})
 	defer close(exited)
+	grace := grace // read once, here: the goroutine below can outlive Run
 	cmd.Cancel = func() error {
 		pid := cmd.Process.Pid
 		go func() {
