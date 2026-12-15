@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="640" height="731" viewBox="0 0 640 731" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="995" viewBox="0 0 640 995" role="img" aria-labelledby="t d">
 <title id="t">vidan roadmap</title>
-<desc id="d">done: Watch - Finds pull requests with GitHub search, and follows each one; done: Queue and budget - Picks what waits for your review, within a budget you set; done: Skills - Your rules, as Agent Skills with scripts and references; done: Reviews behind a guard - Claude Code reviews a worktree; every tool call is checked; done: Comments - The review lands on the pull request, by hand or by itself; done: Bug pass - A second session lists likely bugs, and the review checks each; done: vidan init - One command checks your setup and writes a first config; now: vidan.dev - A home for vidan, and the source in the open; next: Learn from your comments - Your replies and reactions to reviews become evals; next: Run the tests - The pull request&#39;s tests, run in its worktree; next: vidan mcp - Ask your own agent about the reviews vidan keeps</desc>
+<desc id="d">done: Watch - Finds pull requests with GitHub search, and follows each one; done: Queue and budget - Picks what waits for your review, within a budget you set; done: Skills - Your rules, as Agent Skills with scripts and references; done: Reviews behind a guard - Claude Code reviews a worktree; every tool call is checked; done: Comments - The review lands on the pull request, by hand or by itself; done: Bug pass - A second session lists likely bugs, and the review checks each; done: vidan init - One command checks your setup and writes a first config; done: vidan.dev - A home for vidan, and the source in the open; done: An inbox, live - vidan watch shows what vidan did, in a terminal or a tmux pane; done: Alerts and issues - Sources and pipelines investigate them and post what they found; done: Fixes - Written and tested in a worktree, pushed as a branch; done: Review asks - A reaction on a chat message asks for a review, and gets it; next: Learn from your comments - Your replies and reactions to reviews become evals; next: Run the tests - The pull request&#39;s tests, run in its worktree; next: vidan mcp - Ask your own agent about the reviews vidan keeps</desc>
 <g font-family="-apple-system, BlinkMacSystemFont, &#39;Segoe UI&#39;, Helvetica, Arial, sans-serif">
 <line x1="118" y1="41" x2="118" y2="85" stroke="#E39A1B" stroke-width="2" stroke-linecap="round"/>
 <line x1="118" y1="107" x2="118" y2="151" stroke="#E39A1B" stroke-width="2" stroke-linecap="round"/>
@@ -9,9 +9,13 @@
 <line x1="118" y1="305" x2="118" y2="349" stroke="#E39A1B" stroke-width="2" stroke-linecap="round"/>
 <line x1="118" y1="371" x2="118" y2="415" stroke="#E39A1B" stroke-width="2" stroke-linecap="round"/>
 <line x1="118" y1="437" x2="118" y2="481" stroke="#E39A1B" stroke-width="2" stroke-linecap="round"/>
-<line x1="118" y1="503" x2="118" y2="547" stroke="#D6CFC2" stroke-width="2" stroke-dasharray="3 5" stroke-linecap="round"/>
-<line x1="118" y1="569" x2="118" y2="613" stroke="#D6CFC2" stroke-width="2" stroke-dasharray="3 5" stroke-linecap="round"/>
-<line x1="118" y1="635" x2="118" y2="679" stroke="#D6CFC2" stroke-width="2" stroke-dasharray="3 5" stroke-linecap="round"/>
+<line x1="118" y1="503" x2="118" y2="547" stroke="#E39A1B" stroke-width="2" stroke-linecap="round"/>
+<line x1="118" y1="569" x2="118" y2="613" stroke="#E39A1B" stroke-width="2" stroke-linecap="round"/>
+<line x1="118" y1="635" x2="118" y2="679" stroke="#E39A1B" stroke-width="2" stroke-linecap="round"/>
+<line x1="118" y1="701" x2="118" y2="745" stroke="#E39A1B" stroke-width="2" stroke-linecap="round"/>
+<line x1="118" y1="767" x2="118" y2="811" stroke="#D6CFC2" stroke-width="2" stroke-dasharray="3 5" stroke-linecap="round"/>
+<line x1="118" y1="833" x2="118" y2="877" stroke="#D6CFC2" stroke-width="2" stroke-dasharray="3 5" stroke-linecap="round"/>
+<line x1="118" y1="899" x2="118" y2="943" stroke="#D6CFC2" stroke-width="2" stroke-dasharray="3 5" stroke-linecap="round"/>
 <text x="92" y="35" text-anchor="end" font-size="14" fill="#6E675C">Nov 7</text>
 <circle cx="118" cy="30" r="7" fill="#E39A1B"/>
 <path d="M115 30 l2.5 2.5 l4.5 -5" fill="none" stroke="#1F1C18" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -47,23 +51,42 @@
 <path d="M115 426 l2.5 2.5 l4.5 -5" fill="none" stroke="#1F1C18" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="144" y="432" font-size="17" font-weight="600" fill="#1F1C18">vidan init</text>
 <text x="144" y="454" font-size="14.5" fill="#6E675C">One command checks your setup and writes a first config</text>
-<rect x="52" y="482" width="40" height="20" rx="10" fill="#E39A1B"/>
-<text x="72" y="496" text-anchor="middle" font-size="12" font-weight="700" fill="#1F1C18">now</text>
-<circle cx="118" cy="492" r="14" fill="#E39A1B" opacity="0.25"/>
+<text x="92" y="497" text-anchor="end" font-size="14" fill="#6E675C">Nov 28</text>
 <circle cx="118" cy="492" r="7" fill="#E39A1B"/>
+<path d="M115 492 l2.5 2.5 l4.5 -5" fill="none" stroke="#1F1C18" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="144" y="498" font-size="17" font-weight="600" fill="#1F1C18">vidan.dev</text>
 <text x="144" y="520" font-size="14.5" fill="#6E675C">A home for vidan, and the source in the open</text>
-<text x="92" y="563" text-anchor="end" font-size="13" fill="#6E675C">next</text>
-<circle cx="118" cy="558" r="6" fill="none" stroke="#6E675C" stroke-width="2"/>
-<text x="144" y="564" font-size="17" font-weight="600" fill="#6E675C">Learn from your comments</text>
-<text x="144" y="586" font-size="14.5" fill="#6E675C">Your replies and reactions to reviews become evals</text>
-<text x="92" y="629" text-anchor="end" font-size="13" fill="#6E675C">next</text>
-<circle cx="118" cy="624" r="6" fill="none" stroke="#6E675C" stroke-width="2"/>
-<text x="144" y="630" font-size="17" font-weight="600" fill="#6E675C">Run the tests</text>
-<text x="144" y="652" font-size="14.5" fill="#6E675C">The pull request&#39;s tests, run in its worktree</text>
-<text x="92" y="695" text-anchor="end" font-size="13" fill="#6E675C">next</text>
-<circle cx="118" cy="690" r="6" fill="none" stroke="#6E675C" stroke-width="2"/>
-<text x="144" y="696" font-size="17" font-weight="600" fill="#6E675C">vidan mcp</text>
-<text x="144" y="718" font-size="14.5" fill="#6E675C">Ask your own agent about the reviews vidan keeps</text>
+<text x="92" y="563" text-anchor="end" font-size="14" fill="#6E675C">Dec 6</text>
+<circle cx="118" cy="558" r="7" fill="#E39A1B"/>
+<path d="M115 558 l2.5 2.5 l4.5 -5" fill="none" stroke="#1F1C18" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="144" y="564" font-size="17" font-weight="600" fill="#1F1C18">An inbox, live</text>
+<text x="144" y="586" font-size="14.5" fill="#6E675C">vidan watch shows what vidan did, in a terminal or a tmux pane</text>
+<text x="92" y="629" text-anchor="end" font-size="14" fill="#6E675C">Dec 13</text>
+<circle cx="118" cy="624" r="7" fill="#E39A1B"/>
+<path d="M115 624 l2.5 2.5 l4.5 -5" fill="none" stroke="#1F1C18" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="144" y="630" font-size="17" font-weight="600" fill="#1F1C18">Alerts and issues</text>
+<text x="144" y="652" font-size="14.5" fill="#6E675C">Sources and pipelines investigate them and post what they found</text>
+<text x="92" y="695" text-anchor="end" font-size="14" fill="#6E675C">Dec 13</text>
+<circle cx="118" cy="690" r="7" fill="#E39A1B"/>
+<path d="M115 690 l2.5 2.5 l4.5 -5" fill="none" stroke="#1F1C18" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="144" y="696" font-size="17" font-weight="600" fill="#1F1C18">Fixes</text>
+<text x="144" y="718" font-size="14.5" fill="#6E675C">Written and tested in a worktree, pushed as a branch</text>
+<text x="92" y="761" text-anchor="end" font-size="14" fill="#6E675C">Dec 15</text>
+<circle cx="118" cy="756" r="7" fill="#E39A1B"/>
+<path d="M115 756 l2.5 2.5 l4.5 -5" fill="none" stroke="#1F1C18" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="144" y="762" font-size="17" font-weight="600" fill="#1F1C18">Review asks</text>
+<text x="144" y="784" font-size="14.5" fill="#6E675C">A reaction on a chat message asks for a review, and gets it</text>
+<text x="92" y="827" text-anchor="end" font-size="13" fill="#6E675C">next</text>
+<circle cx="118" cy="822" r="6" fill="none" stroke="#6E675C" stroke-width="2"/>
+<text x="144" y="828" font-size="17" font-weight="600" fill="#6E675C">Learn from your comments</text>
+<text x="144" y="850" font-size="14.5" fill="#6E675C">Your replies and reactions to reviews become evals</text>
+<text x="92" y="893" text-anchor="end" font-size="13" fill="#6E675C">next</text>
+<circle cx="118" cy="888" r="6" fill="none" stroke="#6E675C" stroke-width="2"/>
+<text x="144" y="894" font-size="17" font-weight="600" fill="#6E675C">Run the tests</text>
+<text x="144" y="916" font-size="14.5" fill="#6E675C">The pull request&#39;s tests, run in its worktree</text>
+<text x="92" y="959" text-anchor="end" font-size="13" fill="#6E675C">next</text>
+<circle cx="118" cy="954" r="6" fill="none" stroke="#6E675C" stroke-width="2"/>
+<text x="144" y="960" font-size="17" font-weight="600" fill="#6E675C">vidan mcp</text>
+<text x="144" y="982" font-size="14.5" fill="#6E675C">Ask your own agent about the reviews vidan keeps</text>
 </g>
 </svg>

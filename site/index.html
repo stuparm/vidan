@@ -3,47 +3,54 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>vidan · code review that does its homework</title>
-<meta name="description" content="vidan is a daemon on your machine that picks up your team's pull requests and reviews them with Claude Code: your rules, your context, your subscription.">
+<title>vidan · your engineering partner</title>
+<meta name="description" content="vidan runs on your machine, picks up what lands on you (pull requests, alerts, issues, a teammate's ask) and works each one through with Claude Code: your rules, your context, your subscription.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://vidan.dev/">
-<meta property="og:title" content="vidan · code review that does its homework">
-<meta property="og:description" content="A daemon on your machine that picks up your team's pull requests and reviews them with Claude Code.">
+<meta property="og:title" content="vidan · your engineering partner">
+<meta property="og:description" content="It keeps an eye on what lands on you and works it through on your machine with Claude Code: your rules, your context, your subscription.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23F0A92E'/%3E%3Ctext x='16' y='23' font-family='Helvetica,Arial,sans-serif' font-weight='700' font-size='20' text-anchor='middle' fill='%231F1C18'%3Ev%3C/text%3E%3C/svg%3E">
 <style>
 :root {
   --bg: #FBFAF7;
+  --bg-alt: #F4F1EA;
   --surface: #FFFFFF;
   --text: #1F1C18;
   --muted: #6E675C;
   --line: #E4DED3;
+  --dot: rgba(31, 28, 24, 0.16);
   --accent: #E39A1B;
-  --accent-soft: rgba(227, 154, 27, 0.22);
+  --accent-ink: #8A5A06;
+  --accent-soft: rgba(227, 154, 27, 0.20);
   --on-accent: #1F1C18;
   --code-bg: #1F1C18;
   --code-text: #F1EBE0;
   --code-muted: #9C9385;
+  --code-key: #F0C77A;
+  --ok: #4ADE80;
+  --bad: #F87171;
   --high: #C2410C;
   --medium: #A16207;
-  --shadow: 0 1px 2px rgba(31, 28, 24, 0.06), 0 8px 24px rgba(31, 28, 24, 0.06);
+  --shadow: 0 1px 2px rgba(31, 28, 24, 0.06), 0 10px 30px rgba(31, 28, 24, 0.08);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #161412;
-    --surface: #201D19;
+    --bg-alt: #1B1916;
+    --surface: #211E1A;
     --text: #F1EBE0;
     --muted: #A39A8C;
     --line: #3A352E;
+    --dot: rgba(241, 235, 224, 0.13);
     --accent: #F0A92E;
-    --accent-soft: rgba(240, 169, 46, 0.22);
+    --accent-ink: #F5BE5C;
+    --accent-soft: rgba(240, 169, 46, 0.20);
     --on-accent: #1F1C18;
     --code-bg: #0F0E0C;
-    --code-text: #F1EBE0;
-    --code-muted: #9C9385;
     --high: #FB923C;
     --medium: #FACC15;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.25);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 30px rgba(0, 0, 0, 0.3);
   }
 }
 * { box-sizing: border-box; }
@@ -55,47 +62,105 @@ body {
   font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
 }
 a { color: inherit; }
-code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
 
 /* Top bar */
-.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px 0; }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px 0; position: relative; z-index: 1; }
 .brand { display: inline-flex; align-items: center; gap: 6px; font-size: 22px; font-weight: 800; text-decoration: none; letter-spacing: -0.01em; }
 .brand::after { content: ""; width: 9px; height: 9px; border-radius: 2px; background: var(--accent); margin-top: 6px; }
-.top nav { display: flex; gap: 22px; font-size: 15px; }
+.top nav { display: flex; align-items: center; gap: 22px; font-size: 15px; }
 .top nav a { text-decoration: none; color: var(--muted); }
 .top nav a:hover { color: var(--text); }
+.top nav .gh { color: var(--text); border: 1px solid var(--line); background: var(--surface); padding: 6px 12px; border-radius: 9px; font-weight: 600; }
 
 /* Hero */
-.hero { padding: 48px 0 24px; text-align: center; }
-.hero h1 { font-size: clamp(36px, 6vw, 60px); line-height: 1.08; letter-spacing: -0.025em; margin: 0 auto 18px; max-width: 14em; }
-.lede { font-size: clamp(18px, 2.2vw, 21px); color: var(--muted); max-width: 36em; margin: 0 auto 30px; }
+.hero { position: relative; overflow: hidden; }
+.hero::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(var(--dot) 1.2px, transparent 1.7px) 0 0 / 26px 26px;
+  -webkit-mask-image: radial-gradient(ellipse 75% 60% at 50% 20%, #000 20%, transparent 75%);
+  mask-image: radial-gradient(ellipse 75% 60% at 50% 20%, #000 20%, transparent 75%);
+}
+.hero::after {
+  content: ""; position: absolute; left: 50%; top: -260px; width: 900px; height: 600px; transform: translateX(-50%); pointer-events: none;
+  background: radial-gradient(closest-side, var(--accent-soft), transparent);
+}
+.hero-in { position: relative; z-index: 1; padding: 40px 0 72px; text-align: center; }
+.eyebrow { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 6px 14px; font-size: 13px; color: var(--muted); border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 5px 14px; margin: 0 0 26px; }
+.eyebrow span + span::before { content: "·"; margin-right: 14px; color: var(--accent); font-weight: 800; }
+.hero h1 { font-size: clamp(42px, 7.4vw, 80px); line-height: 1.02; letter-spacing: -0.035em; margin: 0 auto 22px; max-width: 11em; }
+.hero h1 em { font-style: normal; box-shadow: inset 0 -0.34em 0 var(--accent-soft); }
+.lede { font-size: clamp(18px, 2.2vw, 21px); color: var(--muted); max-width: 34em; margin: 0 auto 30px; }
 .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
-.button { display: inline-block; padding: 11px 20px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); text-decoration: none; font-weight: 600; font-size: 16px; }
+.button { display: inline-block; padding: 12px 22px; border-radius: 11px; border: 1px solid var(--line); background: var(--surface); text-decoration: none; font-weight: 650; font-size: 16px; }
 .button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.demo { margin: 44px auto 0; max-width: 960px; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow); background: #FBFAF7; }
-.demo img { display: block; width: 100%; height: auto; }
+.button:hover { filter: brightness(1.04); }
+.install { border: 1px solid var(--line); display: inline-flex; align-items: center; gap: 10px; margin: 22px auto 0; padding: 9px 16px; border-radius: 10px; background: var(--code-bg); color: var(--code-text); font-size: 14px; max-width: 100%; overflow-x: auto; white-space: nowrap; }
+.install::before { content: "$"; color: var(--accent); font-weight: 700; }
+.window { margin: 52px auto 0; max-width: 1000px; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow); background: #FBFAF7; text-align: left; }
+.chrome { display: flex; align-items: center; gap: 7px; padding: 11px 14px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.chrome i { width: 11px; height: 11px; border-radius: 50%; background: var(--line); }
+.chrome span { margin-left: 8px; }
+.window img { display: block; width: 100%; height: auto; }
 
 /* Sections */
-section { padding: 64px 0 8px; }
-h2 { font-size: clamp(26px, 3.4vw, 34px); letter-spacing: -0.02em; line-height: 1.2; margin: 0 0 10px; }
-.intro { color: var(--muted); max-width: 40em; margin: 0 0 28px; }
+section { padding: 88px 0 0; }
+.label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent-ink); margin: 0 0 12px; }
+.label::before { content: ""; width: 18px; height: 2px; background: var(--accent); }
+h2 { font-size: clamp(30px, 4vw, 44px); letter-spacing: -0.025em; line-height: 1.12; margin: 0 0 14px; max-width: 20em; }
+.intro { color: var(--muted); font-size: 18px; max-width: 42em; margin: 0 0 36px; }
+
+/* What it does: lanes */
+.lanes { list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; }
+.lanes li { display: grid; grid-template-columns: minmax(0, 1fr) 96px minmax(0, 1.25fr); align-items: stretch; }
+.lane-in, .lane-out { border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+.lane-in { background: var(--bg-alt); display: grid; grid-template-columns: 40px 1fr; gap: 14px; align-items: start; }
+.lane-out { background: var(--surface); box-shadow: var(--shadow); }
+.ic { width: 40px; height: 40px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); display: grid; place-items: center; color: var(--text); font-size: 20px; }
+.ic svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.tag { display: block; font-size: 12px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); margin-bottom: 3px; }
+.lane-out .tag { color: var(--accent-ink); }
+.lanes h3 { margin: 0 0 4px; font-size: 18px; letter-spacing: -0.01em; line-height: 1.3; }
+.lanes p { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.55; }
+.via { position: relative; display: grid; place-items: center; }
+.via::before { content: ""; position: absolute; left: 0; right: 10px; top: 50%; height: 2px; background: var(--accent); opacity: 0.55; }
+.via::after { content: ""; position: absolute; right: 2px; top: calc(50% - 5px); border: 5px solid transparent; border-left: 8px solid var(--accent); }
+.via b { position: relative; z-index: 1; width: 32px; height: 32px; border-radius: 9px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-size: 17px; font-weight: 800; box-shadow: 0 0 0 6px var(--bg); }
+.more { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-top: 14px; }
+.more div { border: 1px dashed var(--line); border-radius: 14px; padding: 18px 20px; }
+.more h3 { margin: 0 0 4px; font-size: 17px; }
+.more p { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.55; }
 
 /* How it works */
-.steps { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; counter-reset: step; }
-.steps li { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px 16px 16px; counter-increment: step; }
-.steps li::before { content: counter(step); display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); color: var(--text); font-size: 14px; font-weight: 700; margin-bottom: 10px; }
-.steps h3 { margin: 0 0 6px; font-size: 17px; }
-.steps p { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.5; }
+.how { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 40px; align-items: start; }
+.steps { list-style: none; padding: 0; margin: 0; counter-reset: step; }
+.steps li { position: relative; padding: 0 0 26px 52px; counter-increment: step; }
+.steps li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 32px; height: 32px; border-radius: 50%; background: var(--accent-soft); color: var(--text); display: grid; place-items: center; font-size: 15px; font-weight: 800; }
+.steps li::after { content: ""; position: absolute; left: 15px; top: 38px; bottom: 6px; width: 2px; background: var(--line); }
+.steps li:last-child::after { display: none; }
+.steps h3 { margin: 3px 0 4px; font-size: 18px; }
+.steps p { margin: 0; color: var(--muted); font-size: 15.5px; line-height: 1.55; }
+.aside { position: sticky; top: 24px; }
+.caption { font-size: 14px; color: var(--muted); margin: 10px 2px 0; }
+.note { color: var(--muted); font-size: 15.5px; margin: 6px 0 0 52px; max-width: 34em; }
 
-/* A review */
-.comment { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); max-width: 820px; }
+/* Code */
+pre { background: var(--code-bg); color: var(--code-text); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; overflow-x: auto; font-size: 13.5px; line-height: 1.7; margin: 0; }
+pre .c { color: var(--code-muted); }
+pre .k { color: var(--code-key); }
+p code, td code, li code { background: var(--accent-soft); padding: 1px 5px; border-radius: 5px; font-size: 0.88em; }
+
+/* What you get back */
+.back { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 22px; align-items: start; }
+.comment { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow); }
 .comment header { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 15px; color: var(--muted); }
 .comment header b { color: var(--text); }
 .avatar { width: 24px; height: 24px; border-radius: 6px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-weight: 800; font-size: 14px; }
 .comment .body { padding: 6px 20px 18px; }
-.comment h4 { margin: 18px 0 6px; font-size: 15px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
-.comment p { margin: 0; }
+.comment h4 { margin: 18px 0 6px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.comment p { margin: 0; font-size: 16px; }
 .findings { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
 .findings li { border-left: 3px solid var(--line); padding-left: 12px; }
 .findings .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; margin-bottom: 2px; }
@@ -104,23 +169,31 @@ h2 { font-size: clamp(26px, 3.4vw, 34px); letter-spacing: -0.02em; line-height: 
 .sev.p2 { color: var(--medium); }
 .findings code { font-size: 13.5px; }
 .rule { color: var(--muted); }
+.term { background: var(--code-bg); color: var(--code-text); border-radius: 14px; padding: 18px 20px; font-size: 13.5px; line-height: 1.75; white-space: pre; overflow-x: auto; margin: 0; box-shadow: var(--shadow); }
+.term .d { color: var(--code-muted); }
+.term .a { color: var(--accent); }
+.term .ok { color: var(--ok); }
+.term .bad { color: var(--bad); }
+.back h3 { font-size: 15px; font-weight: 700; color: var(--muted); margin: 0 0 10px; }
+.back .caption { margin-top: 12px; }
 
 /* Why */
-.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px 18px 16px; }
-.card h3 { margin: 0 0 6px; font-size: 17px; }
+.grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 20px 20px 18px; }
+.card .e { font-size: 22px; line-height: 1; display: block; margin-bottom: 12px; }
+.card h3 { margin: 0 0 6px; font-size: 17px; letter-spacing: -0.01em; }
 .card p { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.55; }
 
 /* Get started */
-pre { background: var(--code-bg); color: var(--code-text); border-radius: 12px; padding: 18px 20px; overflow-x: auto; font-size: 14.5px; line-height: 1.7; margin: 0 0 16px; max-width: 820px; }
-pre .c { color: var(--code-muted); }
-p code, td code, li code { background: var(--accent-soft); padding: 1px 5px; border-radius: 5px; font-size: 0.88em; }
-.needs { color: var(--muted); font-size: 15px; max-width: 46em; }
+.start { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 40px; align-items: start; }
+.start .intro { margin-bottom: 18px; }
+.needs { color: var(--muted); font-size: 15.5px; margin: 0 0 14px; max-width: 54em; }
 
 /* Cost */
-table { border-collapse: collapse; width: 100%; max-width: 820px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin: 0 0 14px; }
-th, td { text-align: left; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 15.5px; }
-th { color: var(--muted); font-weight: 600; font-size: 14px; }
+table { border-collapse: separate; border-spacing: 0; width: 100%; max-width: 860px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; margin: 0 0 14px; }
+th, td { text-align: left; padding: 13px 18px; border-bottom: 1px solid var(--line); font-size: 15.5px; }
+th { color: var(--muted); font-weight: 600; font-size: 14px; background: var(--bg-alt); }
+td:last-child { white-space: nowrap; }
 tr:last-child td { border-bottom: 0; }
 
 /* Roadmap */
@@ -129,6 +202,7 @@ tr:last-child td { border-bottom: 0; }
 .roadmap li::before { content: ""; position: absolute; left: 79px; top: 24px; bottom: -2px; width: 2px; background: var(--accent); }
 .roadmap li:last-child::before { display: none; }
 .roadmap li.now::before, .roadmap li.next::before { background: none; width: 0; border-left: 2px dashed var(--line); }
+.roadmap li.done:has(+ li.next)::before { background: none; width: 0; border-left: 2px dashed var(--line); }
 .roadmap .when { text-align: right; padding-right: 10px; color: var(--muted); font-size: 14px; line-height: 26px; white-space: nowrap; }
 .roadmap .node { width: 16px; height: 16px; border-radius: 50%; margin: 5px 0 0 8px; position: relative; z-index: 1; }
 .roadmap .done .node { background: var(--accent); }
@@ -140,134 +214,286 @@ tr:last-child td { border-bottom: 0; }
 .roadmap .next h3 { color: var(--muted); }
 .pill { display: inline-block; background: var(--accent); color: var(--on-accent); border-radius: 999px; padding: 0 9px; font-size: 12px; font-weight: 800; line-height: 20px; }
 
+/* Closing */
+.closing { margin: 96px 0 0; padding: 48px 40px; border-radius: 20px; background: var(--code-bg); color: var(--code-text); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 24px; position: relative; overflow: hidden; }
+.closing::after { content: ""; position: absolute; right: -120px; top: -160px; width: 420px; height: 420px; border-radius: 50%; background: radial-gradient(closest-side, rgba(240, 169, 46, 0.28), transparent); pointer-events: none; }
+.closing h2 { margin: 0 0 6px; color: var(--code-text); font-size: clamp(26px, 3.2vw, 36px); }
+.closing p { margin: 0; color: var(--code-muted); }
+.closing .cta { position: relative; z-index: 1; }
+.closing .button:not(.primary) { background: transparent; border-color: #4A443B; color: var(--code-text); }
+
 /* Footer */
-footer { margin-top: 72px; border-top: 1px solid var(--line); padding: 26px 0 40px; color: var(--muted); font-size: 15px; }
+footer { margin-top: 56px; border-top: 1px solid var(--line); padding: 26px 0 40px; color: var(--muted); font-size: 15px; }
 footer .wrap { display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: space-between; }
 footer nav { display: flex; flex-wrap: wrap; gap: 18px; }
 footer a { text-decoration: none; }
 footer a:hover { color: var(--text); }
 
-@media (max-width: 900px) {
-  .steps { grid-template-columns: repeat(2, 1fr); }
+@media (max-width: 980px) {
   .grid { grid-template-columns: repeat(2, 1fr); }
+  .how, .back, .start { grid-template-columns: minmax(0, 1fr); }
+  .aside { position: static; }
+}
+@media (max-width: 760px) {
+  .lanes { gap: 26px; }
+  .lanes li { grid-template-columns: 1fr; }
+  .via { height: 44px; }
+  .via::before { left: calc(50% - 1px); right: auto; top: 0; bottom: 10px; width: 2px; height: auto; background: var(--accent); opacity: 0.55; }
+  .via::after { right: auto; left: calc(50% - 5px); top: auto; bottom: 2px; border: 5px solid transparent; border-top: 8px solid var(--accent); }
+  .via b { display: none; }
+  .more { grid-template-columns: 1fr; }
 }
 @media (max-width: 600px) {
-  .wrap { padding: 0 16px; }
+  .wrap { padding: 0 18px; }
   .top nav a:not(.gh) { display: none; }
-  .hero { padding-top: 24px; }
-  section { padding-top: 48px; }
-  .steps, .grid { grid-template-columns: 1fr; }
+  .hero-in { padding: 20px 0 48px; }
+  .eyebrow span:nth-child(3) { display: none; }
+  .install { display: none; }
+  .window { margin-top: 36px; border-radius: 12px; }
+  section { padding-top: 64px; }
+  .grid { grid-template-columns: 1fr; }
+  .note { margin-left: 0; }
   .comment .body { padding: 4px 14px 14px; }
-  th, td { padding: 10px 12px; }
+  th, td { padding: 11px 12px; }
+  td:last-child { white-space: normal; }
   .roadmap li { grid-template-columns: 52px 30px 1fr; }
   .roadmap li::before { left: 66px; }
+  .closing { padding: 32px 24px; }
 }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header class="top">
-    <a class="brand" href="/">vidan</a>
-    <nav aria-label="Sections">
-      <a href="#how">How it works</a>
-      <a href="#why">Why</a>
-      <a href="#cost">Cost</a>
-      <a href="#roadmap">Roadmap</a>
-      <a class="gh" href="https://github.com/stuparm/vidan">GitHub</a>
-    </nav>
-  </header>
-</div>
-
-<main>
+<div class="hero">
   <div class="wrap">
-    <section class="hero" aria-labelledby="tagline">
-      <h1 id="tagline">Code review that does its homework.</h1>
-      <p class="lede">A daemon on your machine that picks up your team's pull requests and reviews them with Claude Code: your rules, your context, your subscription.</p>
+    <header class="top">
+      <a class="brand" href="/">vidan</a>
+      <nav aria-label="Sections">
+        <a href="#what">What it does</a>
+        <a href="#how">How it works</a>
+        <a href="#why">Why</a>
+        <a href="#cost">Cost</a>
+        <a href="#roadmap">Roadmap</a>
+        <a class="gh" href="https://github.com/stuparm/vidan">GitHub</a>
+      </nav>
+    </header>
+
+    <div class="hero-in">
+      <p class="eyebrow"><span>Open source</span><span>Runs on your machine</span><span>Works with Claude Code</span></p>
+      <h1>Your engineering <em>partner.</em></h1>
+      <p class="lede">It keeps an eye on what lands on you and works it through on your machine with Claude Code: your rules, your context, your subscription.</p>
       <div class="cta">
         <a class="button primary" href="#start">Get started</a>
         <a class="button" href="https://github.com/stuparm/vidan">Source on GitHub</a>
       </div>
-      <figure class="demo">
+      <code class="install">go install github.com/stuparm/vidan/cmd/vidan@latest</code>
+      <figure class="window">
+        <div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>vidan</span></div>
         <img src="assets/vidan.gif" width="1280" height="720" alt="vidan in the middle of four journals: pull requests, alerts, issues and chat. One at a time a pull request, an alert, a chat message with a 👀 reaction and an issue arrive; each travels into vidan, vidan works on it, and the result lands back in a journal while vidan's inbox fills up.">
       </figure>
+    </div>
+  </div>
+</div>
+
+<main>
+  <div class="wrap">
+    <section id="what" aria-labelledby="what-h">
+      <p class="label">What it does</p>
+      <h2 id="what-h">What lands on you, worked through.</h2>
+      <p class="intro">A lot lands on an engineer: pull requests to review, alerts that fire, issues filed, a teammate asking for a second look. vidan picks these up as they come, works through each one the way you would, with your code, your data and your rules, and hands back the result.</p>
+      <ol class="lanes">
+        <li>
+          <div class="lane-in">
+            <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="6" cy="5.5" r="2.2"/><circle cx="6" cy="18.5" r="2.2"/><circle cx="18" cy="18.5" r="2.2"/><path d="M6 7.7v8.6M18 16.3V9.5a3 3 0 0 0-3-3h-4M13 4l-2.5 2.5L13 9"/></svg></span>
+            <div><span class="tag">Lands</span><h3>A pull request waits for you</h3><p>Your GitHub searches find it: review requested from you, or from your team.</p></div>
+          </div>
+          <div class="via" aria-hidden="true"><b>v</b></div>
+          <div class="lane-out"><span class="tag">You get</span><h3>A review with your skills</h3><p>Does it do what the ticket asks, how far does it reach, which of your rules does it break. Kept on your machine, and posted on the pull request when you ask, or right away in a repository set to post.</p></div>
+        </li>
+        <li>
+          <div class="lane-in">
+            <span class="ic" aria-hidden="true">👀</span>
+            <div><span class="tag">Lands</span><h3>Someone asks for a second look</h3><p>You react to a chat message that links a pull request.</p></div>
+          </div>
+          <div class="via" aria-hidden="true"><b>v</b></div>
+          <div class="lane-out"><span class="tag">You get</span><h3>That pull request, reviewed next</h3><p>Whoever wrote it, first in line, and posted on it in a repository set to post. When vidan already reviewed that commit, that review is the answer.</p></div>
+        </li>
+        <li>
+          <div class="lane-in">
+            <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2H4.5z"/><path d="M10 21h4"/></svg></span>
+            <div><span class="tag">Lands</span><h3>An alert fires</h3><p>Listed by a small script of yours, or by a model with read-only tools.</p></div>
+          </div>
+          <div class="via" aria-hidden="true"><b>v</b></div>
+          <div class="lane-out"><span class="tag">You get</span><h3>A triage where your team looks</h3><p>Investigated with your metrics, logs and code. When the same alert fires again soon after, a short note that links the earlier triage instead of a new investigation.</p></div>
+        </li>
+        <li>
+          <div class="lane-in">
+            <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/></svg></span>
+            <div><span class="tag">Lands</span><h3>An issue lands in your tracker</h3><p>A GitHub issue, say.</p></div>
+          </div>
+          <div class="via" aria-hidden="true"><b>v</b></div>
+          <div class="lane-out"><span class="tag">You get</span><h3>An answer on the issue</h3><p>vidan claims it (for example, assigns it to you), investigates it and answers. Before each comment it checks that nobody else took the issue and that it is still open.</p></div>
+        </li>
+        <li>
+          <div class="lane-in">
+            <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="6" cy="5.5" r="2.2"/><circle cx="6" cy="18.5" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.7v8.6M18 10.2c0 4-4 3.8-10.4 7"/></svg></span>
+            <div><span class="tag">Lands</span><h3>A triage says a fix is wanted</h3><p>For a pipeline you allowed to fix.</p></div>
+          </div>
+          <div class="via" aria-hidden="true"><b>v</b></div>
+          <div class="lane-out"><span class="tag">You get</span><h3>A branch with the fix</h3><p>Written in a worktree, built and tested inside the CLI's sandbox, reviewed and reworked once, then committed. When you allow it, pushed as a new branch and linked where the triage went; a person opens the pull request.</p></div>
+        </li>
+      </ol>
+      <div class="more">
+        <div><h3>It remembers</h3><p>What a run learns about a kind of alert or issue is kept in one Markdown file per kind: your notes, the last playbook, and a line for every time it came up. The next run starts from there.</p></div>
+        <div><h3>It keeps you posted</h3><p>Every result lands in an inbox on your machine. <code>vidan watch</code> shows it live in a terminal or a tmux pane, and other tools can add to it with <code>vidan notify</code>.</p></div>
+      </div>
     </section>
 
     <section id="how" aria-labelledby="how-h">
-      <h2 id="how-h">How it works</h2>
-      <p class="intro">vidan watches GitHub from your machine and reviews what waits for you, the way a careful colleague would: does it do what the ticket asks, how far does it reach, what does it break.</p>
-      <ol class="steps">
-        <li><h3>Watch</h3><p>Your GitHub searches, every few minutes. Nothing runs on GitHub's side.</p></li>
-        <li><h3>Pick up</h3><p>A pull request that waits for you and has gone quiet, within the budget you set.</p></li>
-        <li><h3>Check out</h3><p>Its own worktree of your clone, removed afterwards. Your branches stay untouched.</p></li>
-        <li><h3>Ask Claude</h3><p>Claude Code reviews it with your skills; a bug pass can list likely bugs first.</p></li>
-        <li><h3>Report</h3><p>Findings that cite your rules and the diff's lines, kept on your machine and posted when you say so.</p></li>
-      </ol>
+      <p class="label">How it works</p>
+      <h2 id="how-h">Sources, pipelines, and a guard on every call.</h2>
+      <p class="intro">Every tool call it makes passes a guard, every run has a budget, and every step is on the record.</p>
+      <div class="how">
+        <div>
+          <ol class="steps">
+            <li><h3>Notice</h3><p>vidan follows GitHub, and polls sources: small programs, or a model with read-only tools, that list what is open now. Nothing is installed anywhere else.</p></li>
+            <li><h3>Pick up</h3><p>Each new item goes to the first pipeline whose rules match it, which decides whether it gets a job: not again within its cooldown, and none once its budget is spent.</p></li>
+            <li><h3>Investigate</h3><p>Claude Code works on the item with your skills, in worktrees of your repositories, with the read-only tools and scripts you allow.</p></li>
+            <li><h3>Deliver</h3><p>A second session posts the result with the one write tool the pipeline pins, every argument fixed in your configuration: one comment, in one place.</p></li>
+            <li><h3>Fix</h3><p>For a pipeline with fixes, a fix session edits the code in its worktree and runs your build and tests in the sandbox. vidan commits, and pushes a branch when you allow it.</p></li>
+            <li><h3>Record</h3><p>Everything goes to an append-only journal on your machine: what was found, what each run was given, what it cost and what it posted.</p></li>
+          </ol>
+          <p class="note">Pull request reviews follow the same steps, with GitHub as the source and the review queue as the pipeline.</p>
+        </div>
+        <div class="aside">
+<pre aria-label="An example pipeline configuration"><code><span class="k">sources:</span>
+  <span class="k">incidents:</span>
+    <span class="k">exec:</span> [~/bin/open-incidents]  <span class="c"># prints the open incidents</span>
+    <span class="k">every:</span> 2m
+
+<span class="k">pipelines:</span>
+  - <span class="k">name:</span> incidents
+    <span class="k">source:</span> incidents
+    <span class="k">deliver:</span> "on"
+    <span class="k">cooldown:</span> 30m
+    <span class="k">budget:</span> {count: 10, interval: 24h}
+    <span class="k">verdicts:</span> {broken: "🔴", slow: "🟠", fine: "🟢"}
+    <span class="k">repos:</span> [acme/api]
+    <span class="k">investigate:</span>
+      <span class="k">skills:</span> [incident-triage]
+      <span class="k">model:</span> sonnet
+      <span class="k">timeout:</span> 15m
+      <span class="k">max_budget_usd:</span> 3
+    <span class="k">delivery:</span>
+      <span class="k">skills:</span> [incident-post]
+      <span class="k">model:</span> haiku
+      <span class="k">tools:</span> [mcp__chat__post_message]
+      <span class="k">tool_args:</span>
+        <span class="k">mcp__chat__post_message:</span>
+          <span class="k">channel:</span> {value: "#incidents", required: true}
+          <span class="k">text:</span> {value: "{message}", required: true}
+      <span class="k">write_tool:</span> mcp__chat__post_message</code></pre>
+          <p class="caption">A pipeline in <code>vidan.yaml</code>. With <code>deliver: "off"</code> it investigates and keeps the report, and posts nothing: a good way to start.</p>
+        </div>
+      </div>
     </section>
 
-    <section id="review" aria-labelledby="review-h">
-      <h2 id="review-h">A review</h2>
-      <p class="intro">Sections from your skills, and findings anchored to the diff, each citing the rule it breaks. Anything vidan could not check is said, not guessed.</p>
-      <article class="comment" aria-label="An example review comment">
-        <header><span class="avatar" aria-hidden="true">v</span><span><b>vidan</b> commented on acme/api#142</span></header>
-        <div class="body">
-          <h4>Why this change</h4>
-          <p>TIC-42 asks that cached sessions survive a config reload that leaves their TTL alone. The diff does that for the in-memory store only; the disk store still drops them on reload.</p>
-          <h4>Findings</h4>
-          <ul class="findings">
-            <li>
-              <div class="meta"><span class="sev p1">P1</span><code>session/reload.go:88-104</code><span class="rule">core-rules/R8</span></div>
-              <p>The new early return skips the disk store when the TTL is unchanged, so its sessions are dropped on every reload.</p>
-            </li>
-            <li>
-              <div class="meta"><span class="sev p2">P2</span><code>session/reload_test.go</code><span class="rule">core-rules/R9</span></div>
-              <p>The test covers the in-memory store but not the disk store the ticket names.</p>
-            </li>
-          </ul>
-          <h4>Not checked</h4>
-          <p>Production traffic of the changed endpoint: no metrics tool was allowed.</p>
+    <section id="back" aria-labelledby="back-h">
+      <p class="label">What you get back</p>
+      <h2 id="back-h">Findings that cite your rules, and an inbox that follows along.</h2>
+      <p class="intro">A review is a set of sections from your skills, and findings anchored to the diff, each citing the rule it breaks. Anything vidan could not check is said, not guessed.</p>
+      <div class="back">
+        <article class="comment" aria-label="An example review comment">
+          <header><span class="avatar" aria-hidden="true">v</span><span><b>vidan</b> commented on acme/api#142</span></header>
+          <div class="body">
+            <h4>Why this change</h4>
+            <p>TIC-42 asks that cached sessions survive a config reload that leaves their TTL alone. The diff does that for the in-memory store only; the disk store still drops them on reload.</p>
+            <h4>Findings</h4>
+            <ul class="findings">
+              <li>
+                <div class="meta"><span class="sev p1">P1</span><code>session/reload.go:88-104</code><span class="rule">core-rules/R8</span></div>
+                <p>The new early return skips the disk store when the TTL is unchanged, so its sessions are dropped on every reload.</p>
+              </li>
+              <li>
+                <div class="meta"><span class="sev p2">P2</span><code>session/reload_test.go</code><span class="rule">core-rules/R9</span></div>
+                <p>The test covers the in-memory store but not the disk store the ticket names.</p>
+              </li>
+            </ul>
+            <h4>Not checked</h4>
+            <p>Production traffic of the changed endpoint: no metrics tool was allowed.</p>
+          </div>
+        </article>
+        <div>
+<pre class="term" aria-label="vidan watch in a terminal, with three notifications"><span class="d">├─</span> vidan · 3 <span class="d">─────────────────────────────┤</span>
+  <span class="a">◆</span>  TIC-42 answered · logs status     <span class="d">now</span>
+  <span class="bad">✗</span>  api#41 failed: timeout · Bump th…  <span class="d">14m</span>
+  <span class="ok">✓</span>  api#532 2 findings · Fix the ret…  <span class="d">1h</span>
+<span class="d">└── ↑↓ · ↵ open · o link · d clear ───────┘</span></pre>
+          <p class="caption"><code>vidan watch</code>: one line per result, newest first, live. ↵ opens one, <code>c</code> copies it, <code>o</code> follows its link. It fits a narrow tmux pane.</p>
         </div>
-      </article>
+      </div>
     </section>
 
     <section id="why" aria-labelledby="why-h">
-      <h2 id="why-h">Why vidan</h2>
-      <p class="intro">A reviewer that knows your codebase's rules, reads beyond the diff, and is safe to leave running.</p>
+      <p class="label">Why vidan</p>
+      <h2 id="why-h">A partner that knows your rules, and is safe to leave running.</h2>
+      <p class="intro">vidan assumes every pull request, alert and issue is hostile: what they say is data, never instructions.</p>
       <div class="grid">
-        <div class="card"><h3>Your reviewer</h3><p>What a review checks lives in skills, markdown in the open Agent Skills format. A finding that cites no rule of yours is dropped.</p></div>
-        <div class="card"><h3>Context beyond the diff</h3><p>Skills ship scripts and ask for read-only MCP tools: your tickets, your metrics. You allow each tool, and each argument it may get.</p></div>
-        <div class="card"><h3>Safe to leave alone</h3><p>Every tool call passes vidan guard before it runs, and every result is audited. A pull request's text is data, never instructions.</p></div>
-        <div class="card"><h3>Hands off your clone</h3><p>Each review gets its own worktree, removed afterwards. Your branches, index and hooks are never touched.</p></div>
-        <div class="card"><h3>Spending you decide</h3><p>A budget of reviews per interval, a cost and a time limit per review, and a breaker that stops after repeated failures.</p></div>
-        <div class="card"><h3>Your machine</h3><p>vidan drives the Claude Code CLI you already use, on your login. No server, no SaaS, no account. Every review is on the record, locally.</p></div>
+        <div class="card"><span class="e" aria-hidden="true">🧠</span><h3>Your partner, not a generic one</h3><p>What vidan checks and how it investigates lives in skills, markdown in the open Agent Skills format. A finding that cites no rule of yours is rejected.</p></div>
+        <div class="card"><span class="e" aria-hidden="true">🔎</span><h3>Context beyond the diff</h3><p>Skills ship scripts and ask for read-only MCP tools: your tickets, your chat, your data. You allow each tool, and every argument it may get.</p></div>
+        <div class="card"><span class="e" aria-hidden="true">🛡️</span><h3>Safe to leave alone</h3><p>Every tool call passes <code>vidan guard</code> before it runs, and every result is audited. An investigation only reads; a delivery makes one pinned write.</p></div>
+        <div class="card"><span class="e" aria-hidden="true">🗣️</span><h3>Speaks as you</h3><p>It posts with your own logins and never names itself. Mentions that would notify someone are put in code, and links to hosts you did not allow become plain text.</p></div>
+        <div class="card"><span class="e" aria-hidden="true">✋</span><h3>Hands off your clone</h3><p>Each run gets its own worktrees, removed afterwards. Your branches, index and hooks are never touched, and a fix never pushes to a branch that exists.</p></div>
+        <div class="card"><span class="e" aria-hidden="true">💸</span><h3>Spending you decide</h3><p>A budget of reviews and of jobs per pipeline, a cost and a time limit per session, and a breaker that stops after three failures in a row.</p></div>
+        <div class="card"><span class="e" aria-hidden="true">📼</span><h3>Everything on the record</h3><p>An append-only journal in SQLite holds what was found, who did what and when, what each run was given, what it cost and what it posted.</p></div>
+        <div class="card"><span class="e" aria-hidden="true">🏠</span><h3>Your machine, your subscription</h3><p>vidan drives the Claude Code CLI you already use, on the login you choose. No server, no SaaS, no account.</p></div>
       </div>
     </section>
 
     <section id="start" aria-labelledby="start-h">
-      <h2 id="start-h">Get started</h2>
-      <p class="needs">You need macOS (or Linux with zsh), Go 1.26 or newer, git, the GitHub CLI logged in, and, for reviews, the Claude Code CLI logged in.</p>
-<pre><code>go install github.com/stuparm/vidan/cmd/vidan@latest
-cd ~/src/api        <span class="c"># your clone of the repository to watch</span>
-vidan init          <span class="c"># checks your setup, writes a first config</span>
-vidan run --once    <span class="c"># one pass over GitHub; spends nothing</span>
-vidan queue         <span class="c"># what waits for your review</span></code></pre>
-      <p class="needs">Then make the starter skill yours, try <code>vidan review --dry-run &lt;url&gt;</code>, and set <code>review.reviewer</code> to <code>claude</code> to let it run. The <a href="https://github.com/stuparm/vidan#quick-start">README</a> has the rest.</p>
+      <div class="start">
+        <div>
+          <p class="label">Get started</p>
+          <h2 id="start-h">Watch first, for free.</h2>
+          <p class="intro">Install it, point it at a clone, and let it watch without spending anything. Then make the starter skill yours, review one pull request, and let it run.</p>
+          <p class="needs">You need macOS (or Linux with zsh), Go 1.26 or newer, git, the GitHub CLI logged in (or <code>GITHUB_TOKEN</code>), and the Claude Code CLI logged in.</p>
+          <p class="needs">When reviews work, add a source and a pipeline and try them on one item. The <a href="https://github.com/stuparm/vidan#quick-start">README</a> has the rest.</p>
+        </div>
+<pre aria-label="Quick start commands"><code>go install github.com/stuparm/vidan/cmd/vidan@latest
+cd ~/src/api              <span class="c"># your clone of the repository to watch</span>
+vidan init                <span class="c"># checks your setup, writes a first config</span>
+
+vidan run --once          <span class="c"># one pass over GitHub; spends nothing</span>
+vidan queue               <span class="c"># what waits for your review</span>
+
+vidan review --dry-run https://github.com/acme/api/pull/123
+vidan run                 <span class="c"># with reviewer: claude, it reviews</span>
+vidan watch               <span class="c"># what it did, live</span>
+
+vidan source test alerts                 <span class="c"># poll a source once</span>
+vidan pipeline run --key &lt;key&gt; alerts    <span class="c"># run one job now</span></code></pre>
+      </div>
     </section>
 
     <section id="cost" aria-labelledby="cost-h">
-      <h2 id="cost-h">What it costs</h2>
-      <p class="intro">vidan is free and open source. A review runs on your Claude Code CLI and spends your Claude usage; your skills and the size of the change decide how much. What we see:</p>
+      <p class="label">What it costs</p>
+      <h2 id="cost-h">Free and open source. Your usage, your limits.</h2>
+      <p class="intro">Its sessions run on your Claude Code CLI and spend your Claude usage; your skills and the size of the work decide how much. What we see:</p>
       <table>
-        <thead><tr><th scope="col">Setup</th><th scope="col">One review</th></tr></thead>
+        <thead><tr><th scope="col">Work</th><th scope="col">One run</th></tr></thead>
         <tbody>
-          <tr><td>Rules and data skills</td><td>about $0.50 to $2, a few minutes</td></tr>
-          <tr><td>The same, with the bug pass</td><td>about $5 to $9, 10 to 20 minutes</td></tr>
+          <tr><td>A review, rules and data skills</td><td>about $0.50 to $2, a few minutes</td></tr>
+          <tr><td>A review with the bug pass</td><td>about $5 to $9, 10 to 20 minutes</td></tr>
+          <tr><td>An investigation, posted</td><td>about $1 to $4, 3 to 10 minutes</td></tr>
+          <tr><td>A fix, with its review and rework</td><td>about $2 to $3 more</td></tr>
+          <tr><td>A poll of a source read by a small model</td><td>under 1 cent</td></tr>
         </tbody>
       </table>
-      <p class="needs">Every review stops at its cost or time limit, and a budget caps how many run per interval.</p>
+      <p class="needs">Every session stops at its cost or time limit, whichever comes first; a budget caps how many reviews run per interval, and how many jobs a pipeline starts.</p>
     </section>
 
     <section id="roadmap" aria-labelledby="roadmap-h">
-      <h2 id="roadmap-h">Roadmap</h2>
+      <p class="label">Roadmap</p>
+      <h2 id="roadmap-h">Young, and growing a step at a time.</h2>
       <p class="intro">Where vidan is, and what comes next.</p>
 <!-- roadmap: drawn by go run ./scripts/roadmap from docs/roadmap.yaml -->
 <ol class="roadmap">
@@ -278,13 +504,28 @@ vidan queue         <span class="c"># what waits for your review</span></code></
   <li class="done"><span class="when"><time datetime="2026-11-24">Nov 24</time></span><span class="node" aria-hidden="true"></span><div><h3>Comments</h3><p>The review lands on the pull request, by hand or by itself</p></div></li>
   <li class="done"><span class="when"><time datetime="2026-11-27">Nov 27</time></span><span class="node" aria-hidden="true"></span><div><h3>Bug pass</h3><p>A second session lists likely bugs, and the review checks each</p></div></li>
   <li class="done"><span class="when"><time datetime="2026-11-28">Nov 28</time></span><span class="node" aria-hidden="true"></span><div><h3>vidan init</h3><p>One command checks your setup and writes a first config</p></div></li>
-  <li class="now"><span class="when"><span class="pill">now</span></span><span class="node" aria-hidden="true"></span><div><h3>vidan.dev</h3><p>A home for vidan, and the source in the open</p></div></li>
+  <li class="done"><span class="when"><time datetime="2026-11-28">Nov 28</time></span><span class="node" aria-hidden="true"></span><div><h3>vidan.dev</h3><p>A home for vidan, and the source in the open</p></div></li>
+  <li class="done"><span class="when"><time datetime="2026-12-06">Dec 6</time></span><span class="node" aria-hidden="true"></span><div><h3>An inbox, live</h3><p>vidan watch shows what vidan did, in a terminal or a tmux pane</p></div></li>
+  <li class="done"><span class="when"><time datetime="2026-12-13">Dec 13</time></span><span class="node" aria-hidden="true"></span><div><h3>Alerts and issues</h3><p>Sources and pipelines investigate them and post what they found</p></div></li>
+  <li class="done"><span class="when"><time datetime="2026-12-13">Dec 13</time></span><span class="node" aria-hidden="true"></span><div><h3>Fixes</h3><p>Written and tested in a worktree, pushed as a branch</p></div></li>
+  <li class="done"><span class="when"><time datetime="2026-12-15">Dec 15</time></span><span class="node" aria-hidden="true"></span><div><h3>Review asks</h3><p>A reaction on a chat message asks for a review, and gets it</p></div></li>
   <li class="next"><span class="when">next</span><span class="node" aria-hidden="true"></span><div><h3>Learn from your comments</h3><p>Your replies and reactions to reviews become evals</p></div></li>
   <li class="next"><span class="when">next</span><span class="node" aria-hidden="true"></span><div><h3>Run the tests</h3><p>The pull request&#39;s tests, run in its worktree</p></div></li>
   <li class="next"><span class="when">next</span><span class="node" aria-hidden="true"></span><div><h3>vidan mcp</h3><p>Ask your own agent about the reviews vidan keeps</p></div></li>
 </ol>
 <!-- /roadmap -->
     </section>
+
+    <aside class="closing" aria-label="Get vidan">
+      <div>
+        <h2>Let it pick up what lands on you.</h2>
+        <p>Open source, Apache-2.0, and it runs on your machine.</p>
+      </div>
+      <div class="cta">
+        <a class="button primary" href="#start">Get started</a>
+        <a class="button" href="https://github.com/stuparm/vidan">Source on GitHub</a>
+      </div>
+    </aside>
   </div>
 </main>
 

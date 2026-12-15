@@ -35,9 +35,26 @@
   date: 2026-11-28
   title: vidan init
   text: One command checks your setup and writes a first config
-- state: now
+- state: done
+  date: 2026-11-28
   title: vidan.dev
   text: A home for vidan, and the source in the open
+- state: done
+  date: 2026-12-06
+  title: An inbox, live
+  text: vidan watch shows what vidan did, in a terminal or a tmux pane
+- state: done
+  date: 2026-12-13
+  title: Alerts and issues
+  text: Sources and pipelines investigate them and post what they found
+- state: done
+  date: 2026-12-13
+  title: Fixes
+  text: Written and tested in a worktree, pushed as a branch
+- state: done
+  date: 2026-12-15
+  title: Review asks
+  text: A reaction on a chat message asks for a review, and gets it
 - state: next
   title: Learn from your comments
   text: Your replies and reactions to reviews become evals
