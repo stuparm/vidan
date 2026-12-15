@@ -51,11 +51,15 @@ type Request struct {
 	DryRun   bool            // check and render, write nothing
 	StateDir string          // where the lock is
 	Source   event.Source    // cli for a command, engine for the daemon
-	// Unattended is a post no person asked for: the daemon's. It also
-	// refuses a public repository, a pull request from a fork or by another
-	// author, and a head whose comment is recorded (even if it was deleted
-	// on GitHub); it never waits for the lock (Busy), and never forces.
+	// Unattended is a post no person started: the daemon's. It also
+	// refuses a public repository, a pull request from a fork or (unless
+	// Asked) by another author, and a head whose comment is recorded (even
+	// if it was deleted on GitHub); it never waits for the lock (Busy), and
+	// never forces.
 	Unattended bool
+	// Asked says the review answers an ask for it (docs/asks.md): the
+	// daemon posts it whoever wrote the pull request.
+	Asked bool
 	// Login is the token's account, when the caller knows it; otherwise
 	// Review asks GitHub.
 	Login string
@@ -152,7 +156,7 @@ func Review(ctx context.Context, gh GitHub, j *journal.Journal, req Request) (Ou
 		login = viewer.Login
 	}
 	if req.Unattended {
-		if reason := unattendedRefusal(pr, login); reason != "" {
+		if reason := unattendedRefusal(pr, login, req.Asked); reason != "" {
 			out.Status, out.Reason = Refused, reason
 			return out, nil
 		}
@@ -187,8 +191,9 @@ func Review(ctx context.Context, gh GitHub, j *journal.Journal, req Request) (Ou
 	return out, record(context.WithoutCancel(ctx), j, req, login, c, body, truncated, false)
 }
 
-// unattendedRefusal says why the daemon must not comment on pr, or "".
-func unattendedRefusal(pr github.PullRequest, login string) string {
+// unattendedRefusal says why the daemon must not comment on pr, or "". A
+// review that answers an ask is posted whoever wrote the pull request.
+func unattendedRefusal(pr github.PullRequest, login string, asked bool) string {
 	switch {
 	case pr.Base.Repo == nil || pr.Base.Repo.ID == 0:
 		return "GitHub did not say which repository the pull request is in"
@@ -196,7 +201,7 @@ func unattendedRefusal(pr github.PullRequest, login string) string {
 		return "the repository is public: the daemon posts only on private repositories (vidan reviews post posts by hand)"
 	case pr.Head.Repo == nil || pr.Head.Repo.ID != pr.Base.Repo.ID:
 		return "the pull request is from a fork: the daemon posts only on pull requests from the repository itself"
-	case !strings.EqualFold(pr.User.Login, login):
+	case !asked && !strings.EqualFold(pr.User.Login, login):
 		return fmt.Sprintf("the pull request is by %s: the daemon posts only on pull requests by %s", pr.User.Login, login)
 	}
 	return ""

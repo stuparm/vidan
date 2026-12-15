@@ -2,6 +2,7 @@ package post
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +37,13 @@ func (c *countingGitHub) PullRequest(ctx context.Context, repo string, n int) (g
 // (engine) or a command (cli) records it.
 func recordRun(t *testing.T, j *journal.Journal, id, head string, source event.Source, status string) {
 	t.Helper()
+	recordRunAsked(t, j, id, head, source, status, false)
+}
+
+// recordRunAsked is recordRun of a run the scheduler started, when asked,
+// for an open ask (its decision says when the ask was accepted).
+func recordRunAsked(t *testing.T, j *journal.Journal, id, head string, source event.Source, status string, asked bool) {
+	t.Helper()
 	at := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	r := reviewer.Report{
 		RunID: id, Reviewer: reviews.Reviewer, Repo: "acme/api", Number: 7, Status: status, HeadSHA: head,
@@ -50,9 +58,252 @@ func recordRun(t *testing.T, j *journal.Journal, id, head string, source event.S
 		if evs[i].Type == event.TypeRunStarted || evs[i].Type == event.TypeRunFinished {
 			evs[i].Source = source
 		}
+		if evs[i].Type == event.TypeRunStarted {
+			var st event.RunStarted
+			if err := json.Unmarshal(evs[i].Data, &st); err != nil {
+				t.Fatal(err)
+			}
+			st.Decision = &event.RunDecision{Attempt: 1}
+			if asked {
+				st.Decision.Asked = at.Add(-time.Hour)
+			}
+			if evs[i].Data, err = json.Marshal(st); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	if _, err := j.Write(context.Background(), journal.Batch{Events: evs}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// recordAsk writes an accepted ask (key tells asks apart) for acme/api#7 at
+// head, as package asks does.
+func recordAsk(t *testing.T, j *journal.Journal, key, head string) {
+	t.Helper()
+	data, err := json.Marshal(event.ReviewAsked{Source: "asks", Key: key, HeadSHA: head})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := event.Subject{Repo: "Acme/API", PR: 7} // as GitHub spells it
+	ev := event.Event{
+		DedupKey: event.DerivedKey(event.TypeReviewAsked, subject, "asks", key),
+		Type:     event.TypeReviewAsked, SchemaVersion: event.SchemaVersion(event.TypeReviewAsked),
+		OccurredAt: time.Date(2026, 11, 24, 12, 30, 0, 0, time.UTC), Subject: subject,
+		Source: event.SourceEngine, Actor: "vidan", Agent: event.AgentVidan, Data: data,
+	}
+	if _, err := j.Write(context.Background(), journal.Batch{Events: []event.Event{ev}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// colleagues makes the daemon's pull request a colleague's: the daemon
+// posts on it only when asked.
+func colleagues(gh *countingGitHub) { gh.pr.User.Login = "colleague" }
+
+func askCursor(t *testing.T, j *journal.Journal, repo string) string {
+	t.Helper()
+	v, _, err := j.Cursor(context.Background(), askCursorPrefix+repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func openNotifications(t *testing.T, j *journal.Journal) []inbox.Item {
+	t.Helper()
+	items, err := inbox.Load(context.Background(), j, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return items
+}
+
+func TestPassAskedOnAColleaguesPR(t *testing.T) {
+	other := strings.Repeat("b", 40)
+	for _, tc := range []struct {
+		name   string
+		record func(t *testing.T, j *journal.Journal)
+		posts  bool
+	}{
+		{"an automatic review is not posted", func(t *testing.T, j *journal.Journal) {
+			recordRun(t, j, "r", head, event.SourceEngine, event.RunSucceeded)
+		}, false},
+		{"a review the scheduler ran for an ask is posted", func(t *testing.T, j *journal.Journal) {
+			recordRunAsked(t, j, "r", head, event.SourceEngine, event.RunSucceeded, true)
+		}, true},
+		{"a review that ran when the ask came is posted", func(t *testing.T, j *journal.Journal) {
+			recordAsk(t, j, "m1", head)
+			recordRun(t, j, "r", head, event.SourceEngine, event.RunSucceeded)
+		}, true},
+		{"an ask for another head does not count", func(t *testing.T, j *journal.Journal) {
+			recordAsk(t, j, "m1", other)
+			recordRun(t, j, "r", head, event.SourceEngine, event.RunSucceeded)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			d, gh, _ := testDaemon(t)
+			if err := StartCursors(ctx, d.Journal, d.Repos, d.Repos); err != nil {
+				t.Fatal(err)
+			}
+			colleagues(gh)
+			tc.record(t, d.Journal)
+			if err := d.Pass(ctx, "me"); err != nil {
+				t.Fatal(err)
+			}
+			if posted := gh.created == 1; posted != tc.posts || gh.created > 1 {
+				t.Fatalf("created %d, want posted %v", gh.created, tc.posts)
+			}
+			if items := notifications(t, d.Journal); len(items) != 0 {
+				t.Errorf("notifications: %+v", items)
+			}
+			reads := gh.reads
+			if err := d.Pass(ctx, "me"); err != nil || gh.reads != reads || gh.created > 1 {
+				t.Errorf("second pass: %v, reads %d -> %d, created %d", err, reads, gh.reads, gh.created)
+			}
+		})
+	}
+}
+
+// TestPassAskOnAReviewedHead: an ask on a head the daemon reviewed (and did
+// not post: a colleague's) before it gets that review posted, once.
+func TestPassAskOnAReviewedHead(t *testing.T) {
+	ctx := context.Background()
+	d, gh, _ := testDaemon(t)
+	if err := StartCursors(ctx, d.Journal, d.Repos, d.Repos); err != nil {
+		t.Fatal(err)
+	}
+	colleagues(gh)
+	recordRun(t, d.Journal, "r", head, event.SourceEngine, event.RunSucceeded)
+	recordRun(t, d.Journal, "cli", head, event.SourceCLI, event.RunSucceeded) // a one-shot review answers no ask
+	if err := d.Pass(ctx, "me"); err != nil || gh.created != 0 {
+		t.Fatalf("before the ask: %v, created %d", err, gh.created)
+	}
+	recordAsk(t, d.Journal, "m1", head)
+	if err := d.Pass(ctx, "me"); err != nil || gh.created != 1 {
+		t.Fatalf("asked: %v, created %d", err, gh.created)
+	}
+	if cs := recorded(t, d.Journal); len(cs) != 0 {
+		t.Errorf("the one-shot review was posted: %+v", cs)
+	}
+	reads := gh.reads
+	if err := d.Pass(ctx, "me"); err != nil || gh.reads != reads {
+		t.Errorf("a settled ask was looked at again: %v, reads %d -> %d", err, reads, gh.reads)
+	}
+	// Asked again: the head has its comment.
+	recordAsk(t, d.Journal, "m2", head)
+	if err := d.Pass(ctx, "me"); err != nil || gh.created != 1 {
+		t.Errorf("asked again: %v, created %d", err, gh.created)
+	}
+	if items := notifications(t, d.Journal); len(items) != 0 {
+		t.Errorf("notifications: %+v", items)
+	}
+}
+
+// TestPassAskBeforeItsReview: an ask with no review of its head yet is
+// settled; the run that answers it is posted by the run walk.
+func TestPassAskBeforeItsReview(t *testing.T) {
+	ctx := context.Background()
+	d, gh, _ := testDaemon(t)
+	if err := StartCursors(ctx, d.Journal, d.Repos, d.Repos); err != nil {
+		t.Fatal(err)
+	}
+	colleagues(gh)
+	start := askCursor(t, d.Journal, "acme/api")
+	recordAsk(t, d.Journal, "m1", head)
+	if err := d.Pass(ctx, "me"); err != nil || gh.created != 0 || gh.reads != 0 {
+		t.Fatalf("no review yet: %v, created %d, reads %d", err, gh.created, gh.reads)
+	}
+	if askCursor(t, d.Journal, "acme/api") == start {
+		t.Error("the ask was not settled")
+	}
+	recordRun(t, d.Journal, "r", head, event.SourceEngine, event.RunSucceeded)
+	if err := d.Pass(ctx, "me"); err != nil || gh.created != 1 {
+		t.Errorf("its review: %v, created %d", err, gh.created)
+	}
+}
+
+// TestStartCursorsAfterAnUpgrade: a repository that posted before asks were
+// posted gets its ask cursor at the journal's end, so that an older ask on a
+// reviewed head is never posted.
+func TestStartCursorsAfterAnUpgrade(t *testing.T) {
+	ctx := context.Background()
+	d, gh, _ := testDaemon(t)
+	j := d.Journal
+	colleagues(gh)
+	recordRun(t, j, "r", head, event.SourceEngine, event.RunSucceeded)
+	recordAsk(t, j, "m1", head)
+	last, err := lastSeq(ctx, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As the older vidan left it: the run cursor only, at the journal's end.
+	if _, err := j.Write(ctx, journal.Batch{Cursors: []journal.Cursor{{Key: cursorPrefix + "acme/api", Value: fmt.Sprint(last)}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := StartCursors(ctx, j, d.Repos, d.Repos); err != nil {
+		t.Fatal(err)
+	}
+	if got := askCursor(t, j, "acme/api"); got != fmt.Sprint(last) {
+		t.Errorf("ask cursor = %q, want %d", got, last)
+	}
+	if err := d.Pass(ctx, "me"); err != nil || gh.created != 0 || gh.reads != 0 {
+		t.Errorf("after the upgrade: %v, created %d, reads %d", err, gh.created, gh.reads)
+	}
+	// Off: both cursors.
+	if err := StartCursors(ctx, j, d.Repos, nil); err != nil {
+		t.Fatal(err)
+	}
+	if cursor(t, j, "acme/api") != "off" || askCursor(t, j, "acme/api") != "off" {
+		t.Errorf("off: %q %q", cursor(t, j, "acme/api"), askCursor(t, j, "acme/api"))
+	}
+}
+
+// TestPassAskedRefusedTellsWhy: an asked review the daemon refuses leaves
+// one line for the pull request, which says why, whether the notifier saw
+// the run before the poster or after.
+func TestPassAskedRefusedTellsWhy(t *testing.T) {
+	for name, notifierFirst := range map[string]bool{"poster first": false, "notifier first": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			d, gh, now := testDaemon(t)
+			if err := inbox.StartCursor(ctx, d.Journal); err != nil {
+				t.Fatal(err)
+			}
+			if err := StartCursors(ctx, d.Journal, d.Repos, d.Repos); err != nil {
+				t.Fatal(err)
+			}
+			colleagues(gh)
+			gh.pr.Head.SHA = strings.Repeat("b", 40) // pushed while it was reviewed
+			// The ask's line, as package asks adds it.
+			if _, _, err := inbox.Add(ctx, d.Journal, inbox.Notification{Kind: inbox.KindReviewAsked, Title: "asked: fix things",
+				Repo: "acme/api", PR: 7, Key: "ask"}, inbox.Engine, *now); err != nil {
+				t.Fatal(err)
+			}
+			recordRunAsked(t, d.Journal, "r", head, event.SourceEngine, event.RunSucceeded, true)
+			n := &inbox.Notifier{Journal: d.Journal}
+			passes := []func() error{
+				func() error { return d.Pass(ctx, "me") },
+				func() error { _, err := n.Pass(ctx, *now); return err },
+			}
+			if notifierFirst {
+				passes[0], passes[1] = passes[1], passes[0]
+			}
+			for _, pass := range passes {
+				if err := pass(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			items := openNotifications(t, d.Journal)
+			if len(items) != 1 || items[0].Kind != inbox.KindPostFailed || items[0].PR != 7 ||
+				!strings.Contains(items[0].Body, "Not posted: the review is of head") || !strings.Contains(items[0].Body, "Fine.") {
+				t.Errorf("open notifications: %+v", items)
+			}
+			if gh.created != 0 {
+				t.Errorf("created %d", gh.created)
+			}
+		})
 	}
 }
 

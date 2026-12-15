@@ -142,10 +142,31 @@ func LatestOfHead(ctx context.Context, j *journal.Journal, repo string, pr int, 
 	return id, err
 }
 
+// LatestEngineOfHead returns the ID of the daemon's newest succeeded run of
+// a pull request's head by reviewer: the review that answers an ask made
+// after it, as package queue decides (a one-shot review answers none). The
+// repository matches without regard to case. Call Sync first.
+func LatestEngineOfHead(ctx context.Context, j *journal.Journal, repo string, pr int, head, reviewer string) (string, error) {
+	var id string
+	err := j.View(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT run_id FROM reviews
+			WHERE repo = ? AND pr = ? AND head_sha = ? AND source = 'engine' AND reviewer = ? AND status = 'succeeded'
+			ORDER BY seq DESC LIMIT 1`, repo, pr, head, reviewer).Scan(&id)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w of %s#%d at head %.10s by the daemon that succeeded", ErrNotFound, repo, pr, head)
+	}
+	return id, err
+}
+
 // EngineRun is a run of the daemon, by its run.started seq.
 type EngineRun struct {
 	RunID string
 	Seq   int64
+	// Asked says the run answers an ask for a review (docs/asks.md): the
+	// scheduler started it for an open ask (its decision says when), or an
+	// ask names its head, as when the ask came while it ran.
+	Asked bool
 }
 
 // SucceededEngineRuns returns the daemon's succeeded runs of repo by
@@ -154,16 +175,20 @@ type EngineRun struct {
 func SucceededEngineRuns(ctx context.Context, j *journal.Journal, repo, reviewer string, after int64) ([]EngineRun, error) {
 	var out []EngineRun
 	err := j.View(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT run_id, seq FROM reviews
-			WHERE repo = ? AND source = 'engine' AND reviewer = ? AND status = 'succeeded' AND seq > ?
-			ORDER BY seq`, repo, reviewer, after)
+		rows, err := tx.QueryContext(ctx, `SELECT r.run_id, r.seq,
+				json_extract(r.started, '$.decision.asked') IS NOT NULL OR EXISTS (
+					SELECT 1 FROM events e WHERE e.type = ? AND e.repo = r.repo COLLATE NOCASE
+						AND e.pr = r.pr AND json_extract(e.data, '$.head_sha') = r.head_sha)
+			FROM reviews r
+			WHERE r.repo = ? AND r.source = 'engine' AND r.reviewer = ? AND r.status = 'succeeded' AND r.seq > ?
+			ORDER BY r.seq`, string(event.TypeReviewAsked), repo, reviewer, after)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var r EngineRun
-			if err := rows.Scan(&r.RunID, &r.Seq); err != nil {
+			if err := rows.Scan(&r.RunID, &r.Seq, &r.Asked); err != nil {
 				return err
 			}
 			out = append(out, r)

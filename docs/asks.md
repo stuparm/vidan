@@ -4,7 +4,7 @@ An ask is a pull request someone wants reviewed now, whoever wrote it. You ask w
 example, you react 📞 to a chat message that links a pull request, and vidan runs its usual review of
 that pull request, the same one it runs for a pull request that waits in the [queue](queue.md):
 a worktree, every skill of the repository, the bug pass, every field. The review is a line in
-[`vidan watch`](notifications.md).
+[`vidan watch`](notifications.md) and, in a repository that posts, a comment on the pull request.
 
 vidan learns of asks from a [source](#the-source): anything that returns items, one per message, with
 their text. An item that links `https://github.com/<owner>/<repo>/pull/<n>` asks for that pull
@@ -18,17 +18,17 @@ review:
     source: asks                 # the source whose items ask; it feeds no pipeline
 sources:
   asks:
-    every: 3m
-    timeout: 2m
+    every: 5m
+    timeout: 3m
     days: mon-fri                # optional: when vidan polls, on this machine's clock
-    hours: "09:00-18:30"
+    hours: "08:00-21:00"
     session:                     # or exec: [...], a command (see below)
       skills: [chat-asks]        # how to find the messages: your skill, in review.skills_dir
       model: haiku
       effort: low
-      max_budget_usd: 0.05
+      max_budget_usd: 0.10
       min_calls: 1               # calls of its tools a poll must show (see below)
-      vars: {EMOJI: telephone_receiver, WINDOW_DAYS: "14"}
+      vars: {EMOJI: telephone_receiver, WINDOW_DAYS: "7"}
       tools: [mcp__chat__search]
       tool_args:
         mcp__chat__search:
@@ -55,16 +55,29 @@ link to another repository, to a closed pull request or to one GitHub does not s
    The budget and the per-head caps apply as to any review. A draft is reviewed too.
 5. **The answer.** One review answers the ask: a later push starts no review. The pull request then
    goes back to the queue's rules. If its head was reviewed before the ask, that review answers it
-   at once, with no new run, and `vidan watch` points to it.
+   at once, with no new run, and `vidan watch` points to it (and, in a repository that posts, it is
+   posted: see [Posting](#posting)).
 
 An ask also ends when the pull request is closed or merged before its review, with a line in
 `vidan watch`, or when its head fails too often to be tried again.
 
-Posting does not change: the daemon posts only on your own pull requests in a repository with
-`post: true` (see [reviews](reviews.md)). Others' asked reviews are only in `vidan watch` and
-`vidan reviews`.
-
 `vidan queue` marks an asked pull request with when it was asked.
+
+## Posting
+
+In a repository with `post: true` (see [reviews](reviews.md)), the daemon posts the review that answers
+an ask, whoever wrote the pull request: the asked review, or the review of the head from before the ask.
+A review vidan starts by itself is posted only on your own pull requests. A head gets one comment: an ask
+on a head that has one posts nothing new.
+
+The other checks of posting stay: a private repository, a pull request that is not from a fork, still
+open, and still at the reviewed head. An asked review they refuse gets a `not posted` line in `vidan watch`
+that says why, in place of the review's line; `vidan reviews post` posts it by hand. In a repository
+without `post: true`, asked reviews are only in `vidan watch` and `vidan reviews`.
+
+**Who can ask.** An ask lets vidan comment under your account on someone else's pull request. vidan takes
+every item the source returns as an ask, so the source must return only your own: messages that carry
+*your* reaction, not anyone's.
 
 ## The source
 

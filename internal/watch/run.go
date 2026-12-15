@@ -28,6 +28,8 @@ type Options struct {
 	Poll time.Duration
 	// Open opens a link, such as in the browser.
 	Open func(url string) error
+	// Copy puts text on the system clipboard. Called off the screen's loop.
+	Copy func(text string) error
 	// DetailText returns the detail of a notification, such as the review
 	// it is about. Called off the screen's loop.
 	DetailText func(ctx context.Context, it inbox.Item) string
@@ -237,6 +239,19 @@ func Run(ctx context.Context, o Options) error {
 						}
 						kick()
 						send(msgDone{msg: "cleared"})
+					})
+				case CmdCopy:
+					if o.Copy == nil {
+						m.SetFlash("not copied: no clipboard")
+						break
+					}
+					text := cmd.Text
+					spawn(func() {
+						if err := o.Copy(text); err != nil {
+							send(msgDone{msg: "not copied: " + err.Error()})
+							return
+						}
+						send(msgDone{msg: "copied"})
 					})
 				case CmdDetail:
 					it := cmd.Item

@@ -217,8 +217,12 @@ func TestDetail(t *testing.T) {
 		t.Fatalf("enter: %+v, view %v, loading %v", cmd, m.View, m.Detail.Loading)
 	}
 	got := text(m.Draw())
-	if !strings.HasPrefix(got[0], "├─ ✓ review.posted · now ") || !strings.HasPrefix(got[5], "└── o d q") {
+	if !strings.HasPrefix(got[0], "├─ ✓ review.posted · now ") || !strings.HasPrefix(got[5], "└── c o d q") {
 		t.Errorf("detail frame: %q", got)
+	}
+	// While the review loads, c copies what is shown, without "loading…".
+	if cmd := m.Update(Key{Kind: KeyRune, Rune: 'c'}); cmd.Kind != CmdCopy || !strings.HasPrefix(cmd.Text, m.Items[0].Title) || strings.Contains(cmd.Text, "loading") {
+		t.Errorf("c while loading: %+v", cmd)
 	}
 	m.SetDetail("other", "not this one")
 	m.SetDetail("n0", "the review\n"+strings.Repeat("more\n", 20))
@@ -232,6 +236,16 @@ func TestDetail(t *testing.T) {
 	}
 	if cmd := m.Update(Key{Kind: KeyRune, Rune: 'o'}); cmd.Kind != CmdOpen {
 		t.Errorf("o in detail: %+v", cmd)
+	}
+	// c copies the text unwrapped (a path longer than the pane stays on one
+	// line) and without control characters.
+	long := "Report: /Users/someone/.local/state/vidan/runs/20261209T191744Z-a-long-run-name/report.md"
+	m.SetDetail("n0", "the \x1b[31mreview\n"+long)
+	if cmd := m.Update(Key{Kind: KeyRune, Rune: 'c'}); cmd.Kind != CmdCopy || cmd.Text != "the [31mreview\n"+long {
+		t.Errorf("c in detail: %+v", cmd)
+	}
+	if m.View != ViewDetail {
+		t.Error("c left the detail")
 	}
 	m.Update(Key{Kind: KeyEsc})
 	if m.View != ViewList {

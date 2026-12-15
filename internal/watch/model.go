@@ -128,6 +128,7 @@ const (
 	CmdOpen    // open URL
 	CmdDismiss // clear Item
 	CmdDetail  // load Item's detail text
+	CmdCopy    // put Text on the clipboard
 )
 
 // Cmd is an effect Update asks for.
@@ -135,6 +136,7 @@ type Cmd struct {
 	Kind CmdKind
 	URL  string
 	Item inbox.Item
+	Text string
 }
 
 // SetItems replaces the notifications, keeping the selection on the same
@@ -352,6 +354,10 @@ func (m *Model) updateDetail(k Key) Cmd {
 		case 'd', 'x':
 			m.View = ViewList
 			return Cmd{Kind: CmdDismiss, Item: m.Detail.Item}
+		case 'c':
+			// The text as it is, not as wrapped for the pane: a path or a
+			// link pastes on one line.
+			return Cmd{Kind: CmdCopy, Text: cleanText(m.Detail.Text)}
 		}
 	}
 	return Cmd{}
@@ -523,7 +529,7 @@ func (m *Model) drawDetail() []Line {
 	for len(lines) < m.Height-1 {
 		lines = append(lines, Line{})
 	}
-	return append(lines, m.footer("↑↓ · o link · d clear · q back", "o link · d clear · q back", "o d q"))
+	return append(lines, m.footer("↑↓ · c copy · o link · d clear · q back", "c copy · o link · d clear · q back", "c o d q"))
 }
 
 // cleanText keeps a detail's line breaks and drops every other control or

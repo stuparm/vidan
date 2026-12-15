@@ -196,8 +196,9 @@ func runWatch(ctx context.Context, args []string) error {
 		fmt.Fprint(flags.Output(), `usage: vidan watch
 
 Shows vidan's inbox in the terminal and follows it live. Keys: up/down (or j/k)
-move, enter opens a notification, o opens its link, d clears it, q goes back
-(and quits from the list). A click selects, a double click opens.
+move, enter opens a notification, o opens its link, d clears it, c copies the
+open notification's text, q goes back (and quits from the list). A click
+selects, a double click opens.
 `)
 	}
 	if err := flags.Parse(args); err != nil {
@@ -227,6 +228,7 @@ move, enter opens a notification, o opens its link, d clears it, q goes back
 		In:         os.Stdin,
 		Out:        os.Stdout,
 		Open:       openURL,
+		Copy:       copyText,
 		DetailText: reviewDetail(j),
 		Warning:    warning,
 	})
@@ -275,6 +277,53 @@ func openURL(link string) error {
 	}
 	go cmd.Wait()
 	return nil
+}
+
+// copyTimeout bounds a clipboard command, such as one waiting for a display
+// that is not there.
+const copyTimeout = 5 * time.Second
+
+// copyText puts text on the system clipboard with the system's command,
+// without a shell.
+func copyText(text string) error {
+	name, args, err := clipboardCommand()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), copyTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = strings.NewReader(text)
+	cmd.WaitDelay = time.Second
+	// pbcopy reads its input in the locale's encoding: without one, UTF-8.
+	if name == "pbcopy" && os.Getenv("LC_ALL") == "" && os.Getenv("LC_CTYPE") == "" && os.Getenv("LANG") == "" {
+		cmd.Env = append(os.Environ(), "LANG=en_US.UTF-8")
+	}
+	// Stdout and Stderr stay unset: xclip and wl-copy leave a process behind
+	// that holds the clipboard, and a pipe to it would wait for it to end.
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
+}
+
+// clipboardCommand is the system's clipboard command: pbcopy on macOS, else
+// wl-copy under Wayland, xclip or xsel, whichever is installed.
+func clipboardCommand() (string, []string, error) {
+	if runtime.GOOS == "darwin" {
+		return "pbcopy", nil, nil
+	}
+	var tries [][]string
+	if os.Getenv("WAYLAND_DISPLAY") != "" {
+		tries = append(tries, []string{"wl-copy"})
+	}
+	tries = append(tries, []string{"xclip", "-selection", "clipboard"}, []string{"xsel", "--clipboard", "--input"})
+	for _, c := range tries {
+		if _, err := exec.LookPath(c[0]); err == nil {
+			return c[0], c[1:], nil
+		}
+	}
+	return "", nil, errors.New("no clipboard command (wl-copy, xclip or xsel)")
 }
 
 // openJournal opens the journal in the state directory.

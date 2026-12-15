@@ -33,10 +33,12 @@ the symbol of its kind and its age:
 | ↵ (or →) | open the notification | |
 | o | open its link in the browser | open its link |
 | d | clear it | clear it and go back |
+| c | | copy its text to the clipboard |
 | q | quit | go back (also ←, Backspace, Esc) |
 
 A click selects a notification, and a double click opens it; the wheel moves and scrolls. A
 notification about a review opens the review itself, as `vidan reviews show` prints it.
+`c` copies with `pbcopy` on macOS, and with `wl-copy`, `xclip` or `xsel` on Linux.
 
 `vidan watch` is only a view: it needs no daemon, and closing it stops nothing. Several can run at
 once. A notification cleared in one is gone from the others within a second.
@@ -46,7 +48,9 @@ In tmux:
 - clicks reach the pane with `set -g mouse on`;
 - a single click never opens a notification, because tmux delivers the click that focuses a pane
   too;
-- while `vidan watch` reads the mouse, select text with Shift (or Option in some terminals) held;
+- while `vidan watch` reads the mouse, select text with Shift (or Option in some terminals) held,
+  or press `c` in a notification to copy all of its text, with lines as they are, not as the pane
+  wraps them;
 - Esc waits for tmux's `escape-time` (500 ms by default), so `q` is the quicker way back.
 
 Pasted text is dropped, never read as keys: clearing cannot be undone.
@@ -58,7 +62,7 @@ Pasted text is dropped, never read as keys: clearing cannot be undone.
 | `review.posted` | ✓ | the daemon posted a review on its pull request |
 | `review.done` | ✓ | the daemon reviewed a pull request and did not post it (the repository does not post, or the pull request is not yours, merged, or has a newer head) |
 | `review.failed` | ✗ | a daemon review failed (timeout, budget, CLI error, a diff it cannot review) |
-| `post.failed` | ✗ | a review could not be posted |
+| `post.failed` | ✗ | a review could not be posted, or an [asked](asks.md) one was refused (the pull request closed, a newer head, a public repository, a fork): it says why, in place of the review's line |
 | `reviews.halted` | ⊘ | too many reviews failed in a row: none starts until vidan restarts |
 | `reviews.blocked` | ⊘ | no review can start until something is fixed, such as the CLI's login |
 | `vidan` | ! | vidan itself needs something, such as a restart |
@@ -142,8 +146,8 @@ wins:
 ```yaml
 pipelines:
   - name: alerts
-    verdicts: {impact: "🔴", degraded: "🟠", noise: "🟡", recovered: "🟢"}
-    notify: [failed, unknown, answered, impact]
+    verdicts: {broken: "🔴", slow: "🟠", fine: "🟢"}
+    notify: [failed, unknown, answered, broken]
 ```
 
 `vidan watch` reads only these symbols, so it works without a GitHub configuration; when the file

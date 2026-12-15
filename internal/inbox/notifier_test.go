@@ -295,3 +295,28 @@ func TestNotifierAsks(t *testing.T) {
 		}
 	}
 }
+
+// TestNotifierPostClearsTheAsk: an ask answered by a review from before it
+// says so; when the poster then posts that review, the posted line takes the
+// ask's place.
+func TestNotifierPostClearsTheAsk(t *testing.T) {
+	ctx := context.Background()
+	j, _ := openJournal(t)
+	record(t, j, run{id: "r7", source: event.SourceEngine, status: event.RunSucceeded}) // before the ask
+	if err := StartCursor(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Add(ctx, j, Notification{Kind: KindAskEnded, Title: "asked: PR 7 · already reviewed at aaaaaaaaaa",
+		Repo: "acme/api", PR: 7, RunID: "r7", Key: "ask7"}, Engine, at); err != nil {
+		t.Fatal(err)
+	}
+	posted(t, j, "r7", event.SourceEngine)
+	pass(t, &Notifier{Journal: j})
+	items, err := Load(ctx, j, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Kind != KindReviewPosted {
+		t.Errorf("open = %+v, want only the posted review", items)
+	}
+}

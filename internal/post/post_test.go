@@ -266,6 +266,25 @@ func TestUnattendedRefused(t *testing.T) {
 			}
 		})
 	}
+	// Asked: a colleague's pull request is posted, and every other refusal stays.
+	for name, change := range cases {
+		t.Run("asked/"+name, func(t *testing.T) {
+			j, req := setup(t)
+			req.Unattended, req.Asked = true, true
+			gh := unattendedPR()
+			change(gh)
+			out, err := Review(context.Background(), gh, j, req)
+			if name == "another's author" {
+				if err != nil || out.Status != Posted || gh.created != 1 {
+					t.Errorf("asked, a colleague's: %+v, %v", out, err)
+				}
+				return
+			}
+			if err != nil || out.Status != Refused || out.Reason == "" || gh.created != 0 {
+				t.Errorf("Review = %+v, %v, created %d", out, err, gh.created)
+			}
+		})
+	}
 	// By hand, a public repository and a colleague's pull request are posted.
 	j, req := setup(t)
 	gh := unattendedPR()

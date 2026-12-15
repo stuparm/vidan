@@ -91,11 +91,20 @@ func (n *Notifier) Pass(ctx context.Context, now time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	// Runs whose comment is among these facts notify once, as posted.
+	// Runs whose comment is among these facts notify once, as posted; and
+	// a run the poster could not post is told by its post.failed line,
+	// which says why (the poster's pass runs before this one): its review
+	// line is not added, but still clears what it would have.
 	posted := make(map[string]bool)
 	for _, e := range facts {
 		if e.Type == event.TypeCommentPosted && e.Source == event.SourceEngine {
 			posted[e.Subject.RunID] = true
+		}
+	}
+	notPosted := make(map[string]bool)
+	for _, old := range open {
+		if old.Kind == KindPostFailed && old.Source == event.SourceEngine && old.RunID != "" {
+			notPosted[old.RunID] = true
 		}
 	}
 
@@ -126,6 +135,7 @@ func (n *Notifier) Pass(ctx context.Context, now time.Time) (int, error) {
 		if e.Type == event.TypeRunFinished && posted[e.Subject.RunID] {
 			continue
 		}
+		told := e.Type == event.TypeRunFinished && notPosted[e.Subject.RunID]
 		note, ok, err := n.notification(ctx, e)
 		if err != nil {
 			n.log().Warn("a fact could not be turned into a notification; skipped", "seq", e.Seq, "type", e.Type, "err", err)
@@ -142,7 +152,7 @@ func (n *Notifier) Pass(ctx context.Context, now time.Time) (int, error) {
 			continue
 		}
 		for _, old := range open {
-			if dismissed[old.ID] || !supersedes(note, old) {
+			if dismissed[old.ID] || !supersedes(note, old) || (told && old.Kind == KindPostFailed && old.RunID == e.Subject.RunID) {
 				continue
 			}
 			d, err := DismissEvent(old.ID, "superseded by a newer notification of the pull request", Engine, now)
@@ -151,6 +161,9 @@ func (n *Notifier) Pass(ctx context.Context, now time.Time) (int, error) {
 			}
 			batch.Events = append(batch.Events, d)
 			dismissed[old.ID] = true
+		}
+		if told {
+			continue
 		}
 		batch.Events = append(batch.Events, ev)
 		// What this pass adds can be superseded later in the same pass.
@@ -188,7 +201,7 @@ func supersedes(newer Notification, old Item) bool {
 	switch newer.Kind {
 	case KindReviewDone, KindReviewPosted:
 		return old.Kind == KindReviewDone || old.Kind == KindReviewPosted || old.Kind == KindReviewFailed || old.Kind == KindPostFailed ||
-			old.Kind == KindReviewAsked
+			old.Kind == KindReviewAsked || old.Kind == KindAskEnded
 	case KindReviewFailed:
 		return old.Kind == KindReviewFailed || old.Kind == KindReviewAsked
 	}
@@ -227,7 +240,7 @@ func (n *Notifier) notification(ctx context.Context, e event.Event) (Notificatio
 			return Notification{}, false, err
 		}
 		note.Kind, note.Key = KindReviewPosted, "comment:"+e.ID
-		note.Title, note.Body = ReviewTitle(r, Findings(r)), reviewBody(r)
+		note.Title, note.Body = ReviewTitle(r, Findings(r)), ReviewBody(r)
 		if CheckURL(c.URL) == nil {
 			note.URL = c.URL
 		}
@@ -240,7 +253,7 @@ func (n *Notifier) notification(ctx context.Context, e event.Event) (Notificatio
 		switch f.Status {
 		case event.RunSucceeded:
 			note.Kind = KindReviewDone
-			note.Title, note.Body = ReviewTitle(r, Findings(r)), reviewBody(r)
+			note.Title, note.Body = ReviewTitle(r, Findings(r)), ReviewBody(r)
 			return note, true, nil
 		case event.RunFailed:
 			reason := f.ErrorKind
@@ -351,8 +364,8 @@ func Findings(r reviewer.Report) string {
 	return fmt.Sprintf("%d findings", len(r.Findings))
 }
 
-// reviewBody is a review's summary and one line per finding.
-func reviewBody(r reviewer.Report) string {
+// ReviewBody is a review's summary and one line per finding.
+func ReviewBody(r reviewer.Report) string {
 	var b strings.Builder
 	if s := strings.TrimSpace(r.Summary); s != "" {
 		b.WriteString(s)

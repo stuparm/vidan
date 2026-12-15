@@ -1,8 +1,8 @@
 <h1 align="center">vidan</h1>
 
 <p align="center">
-  <b>Code review that does its homework.</b><br>
-  A daemon on your machine that picks up your team's pull requests and reviews them with Claude Code:
+  <b>Your engineering partner.</b><br>
+  It keeps an eye on what lands on you and works it through on your machine with Claude Code:
   your rules, your context, your subscription.
 </p>
 
@@ -13,55 +13,102 @@
 </p>
 
 <p align="center">
-  <img src="site/assets/vidan.gif" width="100%" alt="A pull request opens on GitHub; vidan, on your machine, picks it up, checks it out in a worktree, asks Claude whether it fixes the ticket and how far it reaches, runs the tests and comments on the pull request.">
+  <img src="site/assets/vidan.gif" width="100%" alt="vidan in the middle of four journals: pull requests, alerts, issues and chat. One at a time a pull request, an alert, a chat message with a 👀 reaction and an issue arrive; each travels into vidan, vidan works on it, and the result lands back in a journal while vidan's inbox fills up.">
 </p>
 
-vidan runs on your machine and watches GitHub for the pull requests waiting for you. When one opens,
-it checks it out in its own worktree and asks Claude Code what a careful reviewer would ask: does it
-do what the ticket asks, how far does it reach, do the tests pass. Then it reports back on the pull
+A lot lands on an engineer: pull requests to review, alerts that fire, issues filed, a teammate
+asking for a second look. vidan runs on your machine and picks these up as they come. It works
+through each one the way you would, with your code, your data and your rules, and hands back the
+result: a review on the pull request, a triage of the alert, an answer on the issue, a branch with
+the fix.
+
+Every tool call it makes passes a guard, every run has a budget, and every step is on the record.
+
+> **Status.** vidan is young, and it grows a step at a time. Today it reviews pull requests (by
+> itself, or when someone asks with a reaction), triages alerts, answers issues, and writes, tests
+> and pushes fixes for a person to open as a pull request.
+
+## What it does
+
+**Reviews pull requests.** vidan follows your GitHub searches (`review-requested:@me`, your team)
+and picks up the pull requests that wait for you, within a budget you set. Each one gets its own
+worktree and a review with your skills: does it do what the ticket asks, how far does it reach,
+which of your rules does it break. The review is kept on your machine and posted on the pull
+request when you ask, or right away for a repository set to post.
+
+**Reviews what you ask for.** React to a chat message that links a pull request, and vidan reviews it
+next, whoever wrote it, and posts the review on it in a repository set to post. When it already
+reviewed that commit, that review is the answer ([review asks](docs/asks.md)).
+
+**Triages alerts.** When an alert fires, vidan investigates it with your metrics, logs and code, and
+posts what it found where your team will see it. When the same alert fires again soon after, it adds
+a short note that links the earlier triage instead of investigating again.
+
+**Answers issues.** When an issue lands in your tracker (a GitHub issue, say), vidan claims it (for
+example, assigns it to you), investigates it, and answers on the issue. Before each comment it
+checks that nobody else took the issue and that it is still open.
+
+**Fixes what it found.** When a triage says a fix is wanted, vidan writes it in a worktree, runs your
+build and tests inside the CLI's sandbox, reviews the fix and reworks it once, then commits. When
+you allow it, it pushes a new branch and links it where the triage went; a person opens the pull
 request.
 
-> **Status.** vidan is young. Today it finds the pull requests, checks them out, reviews them with
-> your skills, keeps every review on your machine (`vidan reviews show`) and posts it as a comment:
-> when you ask (`vidan reviews post`), or by itself for a repository you set to post (`review.post`).
-> Running the tests comes next: see the [roadmap](#roadmap).
+**Remembers.** What a run learns about a kind of alert or issue is kept in one Markdown file per
+kind: your notes, the last playbook, and a line for every time it came up. The next run starts
+from there.
+
+**Keeps you posted.** Every result lands in an inbox on your machine. `vidan watch` shows it live
+in a terminal or a tmux pane, and other tools can add to it with `vidan notify`.
 
 ## How it works
 
-1. **Watch.** vidan follows your GitHub searches (`review-requested:@me`, your team) from your
-   machine, every few minutes. Nothing runs on GitHub's side.
-2. **Pick up.** A pull request that waits for you, and has gone quiet for a while, is next, within the
-   review budget you set.
-3. **Check out.** It gets its own worktree of your local clone, removed afterwards. Your branches and
-   working tree are never touched.
-4. **Ask Claude.** `claude -p` reviews it with your skills: does it fix the ticket, how far does it
-   reach, which of your rules does it break. Optionally a bug pass first lists candidate bugs, and
-   the review verifies each one. Every tool call passes `vidan guard` first.
-5. **Report.** Every finding cites one of your rules and a line of the diff, and the review is
-   recorded on your machine, ready to read again, and posted as a comment on the pull request when
-   you ask, or right away for a repository set to post.
+1. **Notice.** vidan follows GitHub, and polls sources: small programs, or a model with read-only
+   tools, that list what is open now (firing alerts, open issues, messages with your reaction).
+   Nothing is installed anywhere else.
+2. **Pick up.** Each new item goes to the first pipeline whose rules match it. A pipeline decides
+   whether it gets a job (not again within its cooldown, only once per issue), and starts none once
+   its budget is spent.
+3. **Investigate.** `claude -p` works on the item with your skills, in worktrees of your
+   repositories, with the read-only tools and scripts you allow. Every tool call passes
+   `vidan guard` first.
+4. **Deliver.** A second session posts the result with the one write tool the pipeline pins, every
+   argument fixed in your configuration: one comment, in one place.
+5. **Fix.** For a pipeline with fixes, a fix session edits the code in its worktree and runs your
+   build and tests in the sandbox; vidan commits, and pushes a branch when you allow it.
+6. **Record.** Everything goes to an append-only journal on your machine: what was found, what each
+   run was given, what it cost and what it posted.
+
+Pull request reviews follow the same steps, with GitHub as the source and the review queue as the
+pipeline.
 
 ## Why vidan
 
-- 🧠 **Your reviewer, not a generic one.** What a review checks lives in skills: markdown files in the
-  open [Agent Skills](https://agentskills.io) format, per repository. A finding that cites no rule of
-  yours, or no file of the diff, is rejected and kept on record with the reason, and so is one below
-  your `min_severity`: a review holds what is worth fixing, not nits.
+- 🧠 **Your partner, not a generic one.** What vidan checks and how it investigates lives in skills:
+  markdown files in the open [Agent Skills](https://agentskills.io) format. A review finding that
+  cites no rule of yours, or no file of the diff, is rejected and kept on record with the reason,
+  and so is one below your `min_severity`: a review holds what is worth fixing, not nits.
 - 🔎 **Context beyond the diff.** Skills ship scripts (the history behind the changed lines, the
-  references a change touches) and ask for read-only MCP tools (your tickets, your metrics). You
-  allow each tool by name, and every argument it may get, with a pattern it must match.
+  metrics of a service, the logs of a window) and ask for read-only MCP tools (your tickets, your
+  chat, your data). You allow each tool by name, and every argument it may get, with a pattern it
+  must match.
 - 🛡️ **Safe to leave alone.** Every tool call passes `vidan guard` before it runs, and every result is
-  audited against the guard's log: a call that slipped past stops the run. The pull request's text is
-  data, never instructions, and a pull request cannot rewrite `CLAUDE.md`, `AGENTS.md` or `.claude/`
-  for its own review: those come from the merge base.
-- ✋ **Hands off your clone.** Each review gets its own worktree, removed afterwards. Your clone's
-  branches, index, working tree and hooks are never touched.
-- 💸 **Spending you decide.** A budget of reviews per interval, a cost and a time limit per review,
-  caps on retries of one head, and a breaker that stops reviewing after three failures in a row.
-- 📼 **Everything on the record.** An append-only event journal in SQLite holds what was discovered,
-  who reviewed what and when, what each run was given, what it cost and what it found.
+  audited against the guard's log: a call that slipped past stops the run. An investigation only
+  reads. A delivery may make exactly one call of its one write tool, every argument pinned. What a
+  pull request, an alert or an issue says is data, never instructions.
+- 🗣️ **Speaks as you.** It posts with your own logins, so a review or an answer reads as yours, and it
+  never names itself. Every text it posts passes outbound rules first: mentions that would notify
+  someone are put in code, links to hosts you did not allow become plain text, and an overview that
+  holds a word you forbid is posted as its title line only.
+- ✋ **Hands off your clone.** Each run gets its own worktrees, removed afterwards. Your clone's
+  branches, index, working tree and hooks are never touched, and a fix never pushes to a branch
+  that exists.
+- 💸 **Spending you decide.** A budget of reviews per interval and of jobs per pipeline, a cost and a
+  time limit per session, caps on retries, and a breaker that stops reviewing after three failures in
+  a row.
+- 📼 **Everything on the record.** An append-only event journal in SQLite holds what was found, who
+  did what and when, what each run was given, what it cost and what it posted.
 - 🏠 **Your machine, your subscription.** vidan drives the Claude Code CLI you already use, on the
-  login you choose, and checks that login's organization and the CLI's version before every review.
+  login you choose, and checks that login's organization and the CLI's version before every run.
   No server, no SaaS, no account.
 
 ## A review
@@ -87,8 +134,7 @@ Not checked
 ## Quick start
 
 You need macOS (or Linux with zsh), Go 1.26 or newer, git, the [GitHub CLI](https://cli.github.com)
-logged in (or `GITHUB_TOKEN`), and, for reviews, the [Claude Code](https://claude.com/claude-code) CLI
-logged in.
+logged in (or `GITHUB_TOKEN`), and the [Claude Code](https://claude.com/claude-code) CLI logged in.
 
 ```sh
 go install github.com/stuparm/vidan/cmd/vidan@latest
@@ -130,48 +176,104 @@ vidan review https://github.com/acme/api/pull/123
 caffeinate -is vidan run      # macOS: keep the laptop awake while it works
 ```
 
-Ctrl-C stops a review cleanly: it is recorded as abandoned and its worktree removed.
+Ctrl-C stops a run cleanly: it is recorded as abandoned and its worktree removed.
 
-**5. Watch what it does.** In another terminal, or a tmux pane:
+**5. Follow what it does.** In another terminal, or a tmux pane:
 
 ```sh
-vidan watch           # reviews posted, done or failed, live; ↵ opens one, d clears it
+vidan watch           # what it did, live; ↵ opens one, c copies it, d clears it
 ```
+
+**6. Give it more to do.** Add a source and a pipeline (see [Pipelines](#pipelines)), try them on
+one item, then let `vidan run` pick them up:
+
+```sh
+vidan source test alerts                 # poll the source once and print what it answers
+vidan pipeline run --key <key> alerts    # run one job now, for one item
+```
+
+## Pipelines
+
+A source lists what is open now. Most are small programs: vidan runs one on a timer with a JSON
+request on stdin and reads the items from its stdout, so anything you can script can be a source.
+A pipeline says what to do with them:
+
+```yaml
+sources:
+  incidents:
+    exec: [~/bin/open-incidents]  # prints the open incidents as items
+    every: 2m
+
+pipelines:
+  - name: incidents
+    source: incidents
+    deliver: "on"
+    cooldown: 30m                 # the same incident again within 30 minutes gets a note, not a new job
+    budget: {count: 10, interval: 24h}
+    verdicts: {broken: "🔴", slow: "🟠", fine: "🟢"}  # what an investigation may conclude
+    repos: [acme/api]
+    investigate:
+      skills: [incident-triage]
+      model: sonnet
+      timeout: 15m
+      max_budget_usd: 3
+    delivery:
+      skills: [incident-post]
+      model: haiku
+      timeout: 2m
+      max_budget_usd: 0.5
+      tools: [mcp__chat__post_message]
+      tool_args:
+        mcp__chat__post_message:
+          channel: {value: "#incidents", required: true}
+          text: {value: "{message}", required: true}
+      write_tool: mcp__chat__post_message
+```
+
+A pipeline for issues adds a claim (the one call that assigns the issue), and one with a `fix`
+block names the repository, the branch and the build and test commands the fix may run. With
+`deliver: "off"` a pipeline investigates and keeps the report, and posts nothing: a good way to
+start.
 
 ## What it costs
 
-vidan is free. A review runs on your Claude Code CLI and spends your Claude usage, and how much
-depends mostly on your skills and the size of the change. What we see:
+vidan is free. Its sessions run on your Claude Code CLI and spend your Claude usage, and how much
+depends mostly on your skills and the size of the work. What we see:
 
-| Setup | One review |
+| Work | One run |
 |---|---|
-| Rules and data skills | about $0.50 to $2, a few minutes |
-| The same, with the bug pass | about $5 to $9, 10 to 20 minutes |
+| A review, rules and data skills | about $0.50 to $2, a few minutes |
+| A review with the bug pass | about $5 to $9, 10 to 20 minutes |
+| An investigation, posted | about $1 to $4, 3 to 10 minutes |
+| A fix, with its review and rework | about $2 to $3 more |
+| A poll of a source read by a small model | under 1 cent |
 
-Every review stops at `review.claude.max_budget_usd` or `timeout`, whichever comes first, and
-`review_count` caps how many run per `review_interval`.
+Every session stops at its `max_budget_usd` or `timeout`, whichever comes first; `review_count` caps
+reviews per `review_interval`, and a pipeline's `budget` caps its jobs.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `vidan init` | check your setup and write a first configuration, in a clone (`--clone`, `--skills`, `--force`) |
-| `vidan run [--once]` | discover, track and review, until stopped |
+| `vidan run [--once]` | discover, track, review and run the pipelines, until stopped |
 | `vidan queue` | the pull requests waiting for review, and why the others are not |
 | `vidan review <url>` | review one pull request now (`--dry-run`, `--merged`, `--as-of`, `--output`) |
 | `vidan reviews show <url\|run>` | print a recorded review |
 | `vidan reviews post <url\|run>` | post it as a comment on its pull request (`--dry-run`, `--force`) |
 | `vidan skills` | the skills, rules, scripts and tools each repository is reviewed with |
-| `vidan watch` | the inbox of notifications, live in a terminal or a tmux pane: open, follow the link, clear |
+| `vidan source test <name>` | poll a source once and print what it answers |
+| `vidan pipeline run` | run one job of a pipeline now, for an item its source reports or one read from a file |
+| `vidan watch` | the inbox of notifications, live in a terminal or a tmux pane: open, copy, follow the link, clear |
 | `vidan inbox` | list the notifications, or clear them (`clear ID...`, `clear -all`) |
 | `vidan notify "<title>"` | add a notification, from another tool (`-kind`, `-url`, `-body`, `-from`, `-key`) |
 | `vidan events` | the journal, event by event |
 
 ## Skills
 
-A skill is a directory with a `SKILL.md`: what to check, as numbered rules, and how to work. It can
-add `scripts/*.py`, which the reviewer may run with plain arguments, and `references/` to read. A
-skill that needs a tool asks for it, and your configuration decides:
+A skill is a directory with a `SKILL.md`: what to check or how to investigate, as numbered rules, and
+how to work. It can add `scripts/*.py`, which the session may run with plain arguments, and
+`references/` to read. A skill that needs a tool asks for it, and your configuration decides:
 
 ```markdown
 ---
@@ -196,23 +298,15 @@ Examples are in [`skills/`](skills); the format is in [docs/skills.md](docs/skil
 
 ## Security
 
-vidan assumes every pull request is hostile. The reviewer runs read-only under the CLI's
+vidan assumes every pull request, alert and issue is hostile. Sessions run under the CLI's
 `--restricted` mode with an explicit tool list; `vidan guard` refuses any path outside the run, any
 shell command but your skills' scripts (no pipes, no `&&`, no `$`, no globs), any script changed
-since the review started, and any MCP argument your rules do not allow. Scripts get a minimal
+since the run started, and any MCP argument your rules do not allow. A delivery's write tool has
+every argument pinned and may be called once. A fix runs inside the CLI's sandbox with only the
+commands you list, and with `publish: "off"` nothing of it leaves your machine. Scripts get a minimal
 environment, with your shell configuration kept out. The details are in
 [docs/reviews.md](docs/reviews.md#tools), and how to report a way around them is in
 [SECURITY.md](SECURITY.md).
-
-## Roadmap
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/assets/roadmap-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="site/assets/roadmap-light.svg">
-  <img src="site/assets/roadmap-light.svg" alt="vidan's roadmap: what is done, what is being built now, and what comes next.">
-</picture>
-
-The roadmap is drawn from [docs/roadmap.yaml](docs/roadmap.yaml).
 
 ## Documentation
 

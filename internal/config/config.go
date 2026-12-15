@@ -297,7 +297,8 @@ type RepoReview struct {
 	// Post makes the daemon post every review it runs of the repository as
 	// a comment on its pull request, as vidan reviews post does: only on a
 	// private repository, a pull request from the repository itself, and one
-	// whose author is the token's user. Needs review.reviewer claude.
+	// whose author is the token's user, or anyone's for a review that
+	// answers an ask (docs/asks.md). Needs review.reviewer claude.
 	Post bool `yaml:"post"`
 }
 

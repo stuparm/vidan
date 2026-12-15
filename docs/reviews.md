@@ -429,15 +429,18 @@ With `post: true` (it needs `review.reviewer: claude`), `vidan run` posts every
 review it runs of that repository, as `vidan reviews post` would, after the
 tick that ran it. Nobody reads the review before it is published.
 
-- Only reviews the daemon ran from the moment the repository started posting:
-  a one-shot `vidan review` is never posted by the daemon, nor a review from
-  before `post` was turned on. Each repository's place is a journal cursor
-  (`post:<owner/name>`); turning `post` off and on again skips the reviews in
-  between. A review whose post a stop or crash cut off is posted after the
-  restart.
+- Only reviews the daemon ran: a one-shot `vidan review` is never posted by
+  the daemon. And only from the moment the repository started posting: a
+  review from before `post` was turned on is posted only when a later
+  [ask](asks.md) names its head. Each repository's place is two journal cursors, `post:<owner/name>`
+  for its runs and `post-asks:<owner/name>` for its asks; turning `post` off
+  and on again skips the reviews and asks in between. A review whose post a
+  stop or crash cut off is posted after the restart.
 - It posts only on a private repository, a pull request from the repository
   itself (not a fork), and a pull request whose author is the token's
-  account. Anything else is left for `vidan reviews post`, by hand.
+  account, or any author's when the review answers an [ask](asks.md).
+  Anything else is left for `vidan reviews post`, by hand. An asked review
+  left so gets a `not posted` line in `vidan watch` that says why.
 - A head whose comment is recorded in the journal is never posted again, even
   if the comment was deleted on GitHub. A head the pull request moved past, or
   a closed or merged pull request, is not posted; the daemon never forces.

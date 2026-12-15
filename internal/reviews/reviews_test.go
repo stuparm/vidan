@@ -347,3 +347,60 @@ func TestLatestOfHead(t *testing.T) {
 		t.Errorf("Latest = %q", id)
 	}
 }
+
+// TestAskedEngineRuns: a run answers an ask when its decision says so, or
+// when an ask names its head, whatever the spelling of the repository; and
+// LatestEngineOfHead finds only the daemon's runs of the reviewer.
+func TestAskedEngineRuns(t *testing.T) {
+	ctx := context.Background()
+	j := openJournal(t)
+	mk := func(key string, typ event.Type, runID string, data string) event.Event {
+		return event.Event{DedupKey: key, Type: typ, SchemaVersion: event.SchemaVersion(typ), OccurredAt: t0,
+			Subject: event.Subject{Repo: "acme/api", PR: 7, RunID: runID}, Source: event.SourceEngine, Actor: "me",
+			Agent: event.AgentVidan, Data: json.RawMessage(data)}
+	}
+	run := func(id, head, decision string) []event.Event {
+		return []event.Event{
+			mk(id+"s", event.TypeRunStarted, id, `{"head_sha":"`+head+`","reviewer":"claude","decision":`+decision+`}`),
+			mk(id+"f", event.TypeRunFinished, id, `{"head_sha":"`+head+`","status":"succeeded"}`),
+		}
+	}
+	h := func(c string) string { return strings.Repeat(c, 40) }
+	ask := mk("ask", event.TypeReviewAsked, "", `{"source":"asks","key":"m1","head_sha":"`+h("b")+`"}`)
+	ask.Subject.Repo = "Acme/API" // as GitHub spells it
+	evs := append(run("auto", h("a"), `{"attempt":1}`), run("decided", h("c"), `{"attempt":1,"asked":"`+t0.Format(time.RFC3339)+`"}`)...)
+	evs = append(evs, ask)
+	evs = append(evs, run("named", h("b"), `{"attempt":1}`)...)
+	if _, err := j.Append(ctx, evs...); err != nil {
+		t.Fatal(err)
+	}
+	cli := succeeded("cli") // a one-shot review of the asked head
+	cli.Repo, cli.HeadSHA, cli.StartedAt = "acme/api", h("b"), t0.Add(time.Hour)
+	record(t, j, cli)
+	if err := Sync(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := SucceededEngineRuns(ctx, j, "acme/api", Reviewer, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, r := range runs {
+		got[r.RunID] = r.Asked
+	}
+	want := map[string]bool{"auto": false, "decided": true, "named": true}
+	if len(got) != len(want) {
+		t.Fatalf("runs = %v, want %v", got, want)
+	}
+	for id, asked := range want {
+		if got[id] != asked {
+			t.Errorf("%s asked = %v, want %v", id, got[id], asked)
+		}
+	}
+	if id, err := LatestEngineOfHead(ctx, j, "ACME/api", 7, h("b"), Reviewer); err != nil || id != "named" {
+		t.Errorf("LatestEngineOfHead = %q, %v; want named, not the newer one-shot run", id, err)
+	}
+	if _, err := LatestEngineOfHead(ctx, j, "acme/api", 7, h("b"), "noop"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("another reviewer: %v, want ErrNotFound", err)
+	}
+}
