@@ -14,6 +14,8 @@ package source
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -109,4 +111,34 @@ func (a Answer) Counts() (dropped, cut, removed int) {
 		}
 	}
 	return dropped, cut, removed
+}
+
+// Strings returns every string in the JSON value raw (an item's data, or a
+// tool's result), object keys in order; none when raw is not JSON.
+func Strings(raw []byte) []string {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	return stringsIn(v)
+}
+
+func stringsIn(v any) []string {
+	switch v := v.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		var out []string
+		for _, e := range v {
+			out = append(out, stringsIn(e)...)
+		}
+		return out
+	case map[string]any:
+		var out []string
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			out = append(out, stringsIn(v[k])...)
+		}
+		return out
+	}
+	return nil
 }

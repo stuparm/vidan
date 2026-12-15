@@ -34,6 +34,9 @@ type Rules struct {
 	SkipAuthors []string
 	// Authors, when not empty, are the only logins whose pull requests wait.
 	Authors []string
+	// Reviewer is the configured reviewer: only its runs answer an ask. Empty
+	// (the daemon recorded no settings), no run does.
+	Reviewer string
 }
 
 // RepoRules are the review rules of one repository.
@@ -82,7 +85,43 @@ type Entry struct {
 	Reason Reason
 	// Verdict is the review that ended the wait, when Reason is Reviewed.
 	Verdict *Verdict
+	// Asks are the asks for its review, oldest first, and Asked when the
+	// oldest open one was accepted (zero for none). An open ask makes the
+	// pull request wait whatever the rules say, unless it is closed or its
+	// repository has no review rules.
+	Asks  []Ask
+	Asked time.Time
 }
+
+// Ask is an ask for one review of a pull request (docs/asks.md).
+type Ask struct {
+	Seq     int64     // of its pr.review_asked
+	At      time.Time // when vidan accepted it
+	Head    string    // the head on GitHub then
+	Source  string
+	Key     string
+	ItemURL string
+	// End says why the ask is over, empty while it is open, and RunID which
+	// run answered it, for AskReviewed and AskReused.
+	End   AskEnd
+	RunID string
+}
+
+// AskEnd is why an ask is over. Each is for good: an ask never opens again.
+type AskEnd string
+
+const (
+	// AskReviewed: a run of the reviewer succeeded that started after the
+	// ask, or that reviewed the ask's head and finished after it.
+	AskReviewed AskEnd = "reviewed"
+	// AskReused: the ask's head was reviewed before the ask.
+	AskReused AskEnd = "reused"
+	// AskClosed: the pull request was closed or merged after the ask.
+	AskClosed AskEnd = "closed"
+	// AskFailed: the ask's head, or a head run after the ask, failed too
+	// often to be tried again (see Failed).
+	AskFailed AskEnd = "failed"
+)
 
 // Verdict is a review that ends a pull request's wait.
 type Verdict struct {
@@ -129,6 +168,19 @@ func Build(events []event.Event, rules Rules, me string, now time.Time) (Queue, 
 		}
 	}
 
+	runs, err := Runs(events)
+	if err != nil {
+		return Queue{}, err
+	}
+	heads := Heads(runs, rules.Reviewer)
+	prRuns := make(map[event.Subject][]*Run)
+	for _, r := range runs {
+		if r.Reviewer == rules.Reviewer {
+			k := event.Subject{Repo: strings.ToLower(r.Repo), PR: r.PR}
+			prRuns[k] = append(prRuns[k], r)
+		}
+	}
+
 	repos := make(map[string]*RepoRules, len(rules.Repos))
 	watched := make(map[string]bool, len(rules.Repos))
 	for name, r := range rules.Repos {
@@ -146,6 +198,13 @@ func Build(events []event.Event, rules Rules, me string, now time.Time) (Queue, 
 			Repo: p.repo, PR: p.number, Title: p.title, Author: p.author, URL: p.url,
 			LastActivity: p.lastActivity, Head: p.head, HeadEventID: p.headEventID, LastPush: p.lastPush,
 		}
+		e.Asks = p.endAsks(prRuns[event.Subject{Repo: strings.ToLower(p.repo), PR: p.number}], heads)
+		for _, a := range e.Asks {
+			if a.End == "" {
+				e.Asked = a.At
+				break
+			}
+		}
 		r := repos[strings.ToLower(p.repo)]
 		switch {
 		case !p.open:
@@ -154,6 +213,8 @@ func Build(events []event.Event, rules Rules, me string, now time.Time) (Queue, 
 			e.Reason = NotWatched
 		case r == nil:
 			e.Reason = NoRules
+		case !e.Asked.IsZero():
+			// Asked: it waits for its one review, whatever the rules say.
 		case p.draft:
 			e.Reason = Draft
 		case !rules.OwnPRs && me != "" && strings.EqualFold(p.author, me):
@@ -180,10 +241,22 @@ func Build(events []event.Event, rules Rules, me string, now time.Time) (Queue, 
 	}
 
 	byRepo := func(a, b Entry) int { return cmp.Or(strings.Compare(a.Repo, b.Repo), cmp.Compare(a.PR, b.PR)) }
-	slices.SortFunc(q.Waiting, func(a, b Entry) int { return cmp.Or(a.LastActivity.Compare(b.LastActivity), byRepo(a, b)) })
+	// Asked ones first, the oldest ask first: someone waits for them.
+	slices.SortFunc(q.Waiting, func(a, b Entry) int {
+		return cmp.Or(cmp.Compare(boolRank(a.Asked.IsZero()), boolRank(b.Asked.IsZero())), a.Asked.Compare(b.Asked),
+			a.LastActivity.Compare(b.LastActivity), byRepo(a, b))
+	})
 	slices.SortFunc(q.Others, byRepo)
 	slices.SortFunc(q.Closed, byRepo)
 	return q, nil
+}
+
+// boolRank orders false before true.
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // pull is what the journal says about one pull request.
@@ -195,6 +268,8 @@ type pull struct {
 	title, author, url string
 	open, draft        bool
 	lastActivity       time.Time
+	closedAt           []time.Time // each close or merge
+	asks               []Ask
 
 	head, headEventID string
 	lastPush          time.Time
@@ -253,6 +328,13 @@ func (p *pull) apply(e event.Event) error {
 		}
 	case event.TypeClosed, event.TypeMerged:
 		p.open = false
+		p.closedAt = append(p.closedAt, e.OccurredAt)
+	case event.TypeReviewAsked:
+		var a event.ReviewAsked
+		if err := json.Unmarshal(e.Data, &a); err != nil {
+			return err
+		}
+		p.asks = append(p.asks, Ask{Seq: e.Seq, At: e.OccurredAt, Head: a.HeadSHA, Source: a.Source, Key: a.Key, ItemURL: a.ItemURL})
 	case event.TypeReopened:
 		p.open = true
 		p.touch(e.OccurredAt)
@@ -310,6 +392,53 @@ func (p *pull) apply(e event.Event) error {
 		p.touch(e.OccurredAt)
 	}
 	return nil
+}
+
+// endAsks returns p's asks, each with why it is over, if it is. runs are the
+// reviewer's runs of p, heads the reviewer's runs by head (Heads). Every
+// reason holds for good once it holds, so an ask over stays over: the runs,
+// the closes and the caps only ever grow.
+func (p *pull) endAsks(runs []*Run, heads map[string]*HeadRuns) []Ask {
+	asks := slices.Clone(p.asks)
+	for i := range asks {
+		a := &asks[i]
+		var answer *Run // the run that answered it: the first after it, else the last of its head
+		for _, r := range runs {
+			switch {
+			case !r.Succeeded():
+			case r.Seq > a.Seq:
+				if answer == nil || answer.Seq < a.Seq || r.Seq < answer.Seq {
+					answer = r
+				}
+			case r.Head == a.Head:
+				if answer == nil || (answer.Seq < a.Seq && r.Seq > answer.Seq) {
+					answer = r
+				}
+			}
+		}
+		if answer != nil {
+			a.End, a.RunID = AskReviewed, answer.ID
+			if answer.Seq < a.Seq && answer.FinishedAt.Before(a.At) {
+				a.End = AskReused
+			}
+			continue
+		}
+		if slices.ContainsFunc(p.closedAt, func(t time.Time) bool { return !t.Before(a.At) }) {
+			a.End = AskClosed
+			continue
+		}
+		if h := heads[HeadKey(p.repo, p.number, a.Head)]; h != nil && h.Failed() {
+			a.End = AskFailed
+			continue
+		}
+		for _, r := range runs {
+			if h := heads[HeadKey(r.Repo, r.PR, r.Head)]; r.Seq > a.Seq && h != nil && h.Failed() {
+				a.End = AskFailed
+				break
+			}
+		}
+	}
+	return asks
 }
 
 // verdict returns the most recent review that ends the wait for one of

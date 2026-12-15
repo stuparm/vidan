@@ -59,13 +59,16 @@ func runQueue(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	now := time.Now()
-	q, err := queue.Build(evs, queueRules(cfg, viewer.Login), viewer.Login, now)
+	// What the daemon schedules with, if it schedules reviews: its reviewer's
+	// runs are the ones that answer asks.
+	var plan *scheduler.Plan
+	settings, scheduled, err := scheduler.LoadSettings(ctx, j)
 	if err != nil {
 		return err
 	}
-	// What the daemon schedules with, if it schedules reviews.
-	var plan *scheduler.Plan
-	settings, scheduled, err := scheduler.LoadSettings(ctx, j)
+	rules := queueRules(cfg, viewer.Login)
+	rules.Reviewer = settings.Reviewer
+	q, err := queue.Build(evs, rules, viewer.Login, now)
 	if err != nil {
 		return err
 	}
@@ -126,6 +129,9 @@ func printQueue(out io.Writer, q queue.Queue, plan *scheduler.Plan, s scheduler.
 			vidan := "-"
 			if plan != nil {
 				vidan = stateText(plan.Items[i], now)
+			}
+			if !e.Asked.IsZero() {
+				vidan = "asked " + age(now.Sub(e.Asked)) + " ago, " + vidan
 			}
 			fmt.Fprintf(w, "  %d\t%s#%d\t%s\t%s\t%s\t%s\n", i+1, e.Repo, e.PR, age(now.Sub(e.LastActivity)), vidan, e.Author, short(e.Title, 50))
 		}

@@ -144,6 +144,15 @@ func TestLoadPipelines(t *testing.T) {
 	if c6, err := Load(writeConfig(t, thread)); err != nil || !c6.Pipelines[0].Delivery.Thread || c6.Pipelines[0].Delivery.Find.Model != "small" {
 		t.Errorf("thread mode: %v", err)
 	}
+	// A find stage only reads: it may not list a claim's write tool.
+	findWrites := strings.NewReplacer(
+		"        tools: [mcp__chat__read_channel]\n", "        tools: [mcp__chat__read_channel, mcp__tracker__assign]\n",
+		"            channel_id: {value: \"C123\", required: true}\n",
+		"            channel_id: {value: \"C123\", required: true}\n          mcp__tracker__assign:\n            id: {value: x, required: true}\n",
+		"    deliver: dry\n", "    deliver: dry\n"+claimBlock).Replace(thread)
+	if _, err := Load(writeConfig(t, findWrites)); err == nil || !strings.Contains(err.Error(), "claim.write_tool mcp__tracker__assign is also a tool that reads") {
+		t.Errorf("a find stage with a claim's write tool: %v", err)
+	}
 	// Notify defaults to failed and unknown.
 	c2, err := Load(writeConfig(t, strings.Replace(pipelineConfig, "    notify: [failed, unknown, impact]\n", "", 1)))
 	if err != nil || strings.Join(c2.Pipelines[0].Notify, ",") != "failed,unknown,answered" {
@@ -174,6 +183,7 @@ func TestLoadPipelinesRefuses(t *testing.T) {
 		"unlimited budget":         {"count: 60, interval", "count: -1, interval", "budget needs a positive count"},
 		"no verdicts":              {"    verdicts: {impact: \"R\", degraded: \"O\", noise: \"Y\", recovered: \"G\"}\n", "", "verdicts lists none"},
 		"reserved verdict":         {"impact: \"R\",", "failed: \"R\", impact: \"R\",", "a kind vidan uses itself"},
+		"verdict symbol text":      {"impact: \"R\",", "impact: \"red!\",", "verdicts[impact] \"red!\" is not one symbol"},
 		"notify unknown":           {"notify: [failed, unknown, impact]", "notify: [failed, posted]", "neither failed, unknown, answered, fix (with a fix block) nor one of the verdicts"},
 		"knowledge key":            {`key: "{labels.alertname}"`, `key: "{whatever}"`, "use {group}, {source} or {labels.<name>}"},
 		"knowledge key text":       {`key: "{labels.alertname}"`, `key: "a/{group}"`, "literal parts"},
@@ -191,13 +201,14 @@ func TestLoadPipelinesRefuses(t *testing.T) {
 		"investigate no budget":    {"      max_budget_usd: 5\n      env: {DATA_ACCOUNT", "      env: {DATA_ACCOUNT", "investigate.max_budget_usd is required"},
 		"investigate placeholder": {"      env: {DATA_ACCOUNT: me}\n", "      env: {DATA_ACCOUNT: me}\n      tools: [mcp__data__q]\n      tool_args:\n        mcp__data__q:\n          q: {value: \"{message}\"}\n",
 			"is not a placeholder this tool may use"},
-		"investigate tool no rules": {"      env: {DATA_ACCOUNT: me}\n", "      env: {DATA_ACCOUNT: me}\n      tools: [mcp__data__q]\n", "has no rules for mcp__data__q"},
-		"no write tool":             {"      write_tool: mcp__chat__send_message\n", "", "write_tool is required"},
-		"write tool not in tools":   {"write_tool: mcp__chat__send_message", "write_tool: mcp__chat__other", "is not in tools"},
-		"write tool in a review":    {"allowed_tools: [mcp__tracker__get_ticket]", "allowed_tools: [mcp__tracker__get_ticket, mcp__chat__send_message]", "only a delivery may write"},
-		"text not the message":      {`message: {value: "{message}", required: true}`, `message: {value: "Note: {message}", required: true}`, "exactly {message}"},
-		"text optional":             {`message: {value: "{message}", required: true}`, `message: {value: "{message}"}`, "exactly {message}"},
-		"write tool boolean":        {"          message: {value: \"{message}\", required: true}\n", "          message: {value: \"{message}\", required: true}\n          reply_broadcast: {type: boolean}\n", "may not be a boolean"},
+		"investigate tool no rules":  {"      env: {DATA_ACCOUNT: me}\n", "      env: {DATA_ACCOUNT: me}\n      tools: [mcp__data__q]\n", "has no rules for mcp__data__q"},
+		"no write tool":              {"      write_tool: mcp__chat__send_message\n", "", "write_tool is required"},
+		"write tool not in tools":    {"write_tool: mcp__chat__send_message", "write_tool: mcp__chat__other", "is not in tools"},
+		"write tool in a review":     {"allowed_tools: [mcp__tracker__get_ticket]", "allowed_tools: [mcp__tracker__get_ticket, mcp__chat__send_message]", "only a claim or a delivery may write"},
+		"hours on a pipeline source": {"    env: {ALERTS_URL", "    hours: \"09:00-18:00\"\n    env: {ALERTS_URL", "days and hours are only for the source review.asks reads"},
+		"text not the message":       {`message: {value: "{message}", required: true}`, `message: {value: "Note: {message}", required: true}`, "exactly {message}"},
+		"text optional":              {`message: {value: "{message}", required: true}`, `message: {value: "{message}"}`, "exactly {message}"},
+		"write tool boolean":         {"          message: {value: \"{message}\", required: true}\n", "          message: {value: \"{message}\", required: true}\n          reply_broadcast: {type: boolean}\n", "may not be a boolean"},
 		"write tool names vidan": {`channel_id: {value: "C123", required: true}
           thread_ts`, `channel_id: {value: "C-vidan", required: true}
           thread_ts`, "which vidan never writes"},
@@ -360,5 +371,213 @@ func TestLoadFix(t *testing.T) {
 		"        rework: {skills: [fix-rework], model: big, timeout: 20m, max_budget_usd: 5}\n", "", 1)
 	if c, err := Load(writeConfig(t, with(noReview))); err != nil || len(c.Pipelines[0].Fix.ReviewTypes) != 0 {
 		t.Errorf("no review stage: %v", err)
+	}
+}
+
+// claimBlock makes an item the user's own before its investigation: one
+// write, every argument a pinned value, the item through {key}.
+const claimBlock = `    claim:
+      skills: [claim-it]
+      model: small
+      timeout: 2m
+      max_budget_usd: 0.5
+      tools: [mcp__tracker__assign]
+      tool_args:
+        mcp__tracker__assign:
+          id: {value: "{key}", required: true}
+          assignee: {value: "me", required: true}
+      write_tool: mcp__tracker__assign
+`
+
+func TestLoadClaim(t *testing.T) {
+	with := func(block string) string {
+		return strings.Replace(pipelineConfig, "    deliver: dry\n", "    deliver: dry\n"+block, 1)
+	}
+	c, err := Load(writeConfig(t, with(claimBlock)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cl := c.Pipelines[0].Claim; cl == nil || cl.WriteTool != "mcp__tracker__assign" || *cl.ToolArgs["mcp__tracker__assign"]["id"].Value != "{key}" {
+		t.Errorf("claim = %+v", cl)
+	}
+	for name, tt := range map[string]struct{ old, new, want string }{
+		"no write tool":      {"      write_tool: mcp__tracker__assign\n", "", "claim.write_tool is required"},
+		"write tool unknown": {"write_tool: mcp__tracker__assign", "write_tool: mcp__tracker__other", "write_tool mcp__tracker__other is not in tools"},
+		"message":            {`value: "me"`, `value: "{message}"`, "{message} is not a placeholder this tool may use"},
+		"model chooses":      {`assignee: {value: "me", required: true}`, `assignee: {match: ".+", required: true}`, "every argument of a write tool is a required value"},
+		"optional":           {`assignee: {value: "me", required: true}`, `assignee: {value: "me"}`, "every argument of a write tool is a required value"},
+		"no skills":          {"      skills: [claim-it]\n", "", "claim.skills lists none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(writeConfig(t, with(strings.Replace(claimBlock, tt.old, tt.new, 1))))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err %v, want %q", err, tt.want)
+			}
+		})
+	}
+	// A tool a review or an investigation reads with may not be the claim's
+	// write tool.
+	shared := with(strings.ReplaceAll(claimBlock, "mcp__tracker__assign", "mcp__tracker__get_ticket"))
+	if _, err := Load(writeConfig(t, shared)); err == nil || !strings.Contains(err.Error(), "claim.write_tool mcp__tracker__get_ticket is also a tool") {
+		t.Errorf("a claim writing with a read tool: %v", err)
+	}
+	// Nor may a claim read with a delivery's write tool, or write twice.
+	sends := with(strings.NewReplacer("tools: [mcp__tracker__assign]", "tools: [mcp__tracker__assign, mcp__chat__send_message]",
+		"      write_tool:", "        mcp__chat__send_message:\n          text: {match: \".+\", required: true}\n      write_tool:").Replace(claimBlock))
+	if _, err := Load(writeConfig(t, sends)); err == nil || !strings.Contains(err.Error(), "delivery.write_tool mcp__chat__send_message is also a tool that reads") {
+		t.Errorf("a claim that can send: %v", err)
+	}
+	twice := with(claimBlock + "      max_calls: {mcp__tracker__assign: 2}\n")
+	if _, err := Load(writeConfig(t, twice)); err == nil || !strings.Contains(err.Error(), "claim.max_calls[mcp__tracker__assign]: the write tool runs once") {
+		t.Errorf("a claim that writes twice: %v", err)
+	}
+	// Who holds a session source's items is a model's reading: no claim.
+	session := strings.Replace(with(claimBlock), "    exec: [sources/alerts.py, --team, core]\n    env: {ALERTS_URL: \"https://alerts.example.com\"}\n",
+		"    session:\n      skills: [find-alerts]\n      model: small\n      max_budget_usd: 0.05\n      tools: [mcp__alerts__list]\n"+
+			"      tool_args:\n        mcp__alerts__list:\n          team: {value: core, required: true}\n", 1)
+	if _, err := Load(writeConfig(t, session)); err == nil || !strings.Contains(err.Error(), "claim: source alerts is a session source") {
+		t.Errorf("a claim on a session source: %v", err)
+	}
+}
+
+// asksConfig has a reviewed repository and a source whose items ask for
+// reviews; no pipeline.
+const asksConfig = `
+github:
+  repos:
+    acme/api:
+      discover: ["q"]
+      review:
+        until_reviewed_by: ["@me"]
+        skills: [review-general]
+review:
+  own_prs: true
+  skills_dir: skills
+  review_count: 3
+  review_interval: 12h
+  asks:
+    source: asks
+sources:
+  asks:
+    exec: [/usr/local/bin/asks]
+`
+
+func TestLoadAsks(t *testing.T) {
+	c, err := Load(writeConfig(t, asksConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Review.Asks == nil || c.Review.Asks.Source != "asks" {
+		t.Errorf("review.asks = %+v", c.Review.Asks)
+	}
+	for name, tt := range map[string]struct{ old, new, want string }{
+		"no source":      {"    source: asks\n", "    source: \"\"\n", "review.asks.source is required"},
+		"unknown source": {"    source: asks\n", "    source: other\n", `review.asks.source "other" is not a source`},
+		"no review rules": {"      review:\n        until_reviewed_by: [\"@me\"]\n        skills: [review-general]\n", "",
+			"review.asks needs a repository with review rules"},
+		"also a pipeline": {"sources:\n", "pipelines:\n  - {name: p, source: asks, deliver: dry}\nsources:\n",
+			`review.asks.source "asks" also feeds a pipeline`},
+		"no reviews": {"  review_count: 3\n", "  review_count: 0\n", "review.asks needs reviews"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(asksConfig, tt.old) {
+				t.Fatalf("the base configuration has no %q", tt.old)
+			}
+			_, err := Load(writeConfig(t, strings.Replace(asksConfig, tt.old, tt.new, 1)))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Load = %v, want an error saying %q", err, tt.want)
+			}
+		})
+	}
+}
+
+// sessionSourceConfig is asksConfig whose source is a session.
+var sessionSourceConfig = strings.NewReplacer(
+	"    exec: [/usr/local/bin/asks]\n", `    every: 3m
+    timeout: 2m
+    days: mon-fri
+    hours: "09:00-18:30"
+    session:
+      skills: [find-asks]
+      model: small
+      effort: low
+      max_budget_usd: 0.05
+      min_calls: 2
+      vars: {EMOJI: phone, WINDOW_DAYS: "14"}
+      tools: [mcp__chat__search]
+      tool_args:
+        mcp__chat__search:
+          query: {match: ".+", required: true}
+`,
+	"  review_interval: 12h\n", `  review_interval: 12h
+  claude:
+    bin: /usr/local/bin/claude
+    min_version: 2.1.0
+    max_version: 2.1.999
+    expect_org: Acme
+    model: big
+    max_budget_usd: 5
+    timeout: 20m
+`).Replace(asksConfig)
+
+func TestLoadSessionSource(t *testing.T) {
+	c, err := Load(writeConfig(t, sessionSourceConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := c.Sources["asks"]
+	if s.Session == nil || s.Session.MinCalls != 2 || s.Session.Vars["EMOJI"] != "phone" || s.Session.Tools[0] != "mcp__chat__search" {
+		t.Fatalf("session = %+v", s.Session)
+	}
+	for name, tt := range map[string]struct{ old, new, want string }{
+		"exec and session":   {"    session:\n", "    exec: [/usr/local/bin/asks]\n    session:\n", "has exec and session"},
+		"own timeout":        {"      effort: low\n", "      effort: low\n      timeout: 1m\n", "session.timeout is not set"},
+		"no tools":           {"      tools: [mcp__chat__search]\n      tool_args:\n        mcp__chat__search:\n          query: {match: \".+\", required: true}\n", "", "session.tools lists none"},
+		"too often":          {"    every: 3m\n    timeout: 2m\n", "    every: 30s\n    timeout: 20s\n", "the least for a session source"},
+		"env":                {"    every: 3m\n", "    every: 3m\n    env: {A: b}\n", "env and pass_env are for exec sources"},
+		"bad var":            {"vars: {EMOJI: phone", "vars: {E-MOJI: phone", `"E-MOJI" is not a name`},
+		"bad days":           {"days: mon-fri", "days: weekdays", `days "weekdays"`},
+		"bad hours":          {`hours: "09:00-18:30"`, `hours: "18:30-09:00"`, `hours "18:30-09:00"`},
+		"no day":             {"days: mon-fri", `days: " , "`, `days " , " names no day`},
+		"no claude":          {"  claude:\n    bin: /usr/local/bin/claude\n", "  claudex:\n    bin: /usr/local/bin/claude\n", "field claudex not found"},
+		"no skills":          {"      skills: [find-asks]\n", "", "session.skills lists none"},
+		"no budget":          {"      max_budget_usd: 0.05\n", "", "session.max_budget_usd is required"},
+		"negative min_calls": {"min_calls: 2", "min_calls: -1", "min_calls -1 must not be negative"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(sessionSourceConfig, tt.old) {
+				t.Fatalf("the base configuration has no %q", tt.old)
+			}
+			_, err := Load(writeConfig(t, strings.Replace(sessionSourceConfig, tt.old, tt.new, 1)))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Load = %v, want an error saying %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestPolls(t *testing.T) {
+	// 2026-12-14 is a Monday.
+	day := func(d, h, m int) time.Time { return time.Date(2026, 12, 14+d, h, m, 0, 0, time.Local) }
+	s := Source{Days: "mon-fri", Hours: "09:00-18:30"}
+	for _, tt := range []struct {
+		at   time.Time
+		want bool
+	}{
+		{day(0, 9, 0), true}, {day(0, 8, 59), false}, {day(0, 18, 29), true}, {day(0, 18, 30), false},
+		{day(4, 12, 0), true}, {day(5, 12, 0), false}, {day(6, 12, 0), false},
+	} {
+		if got := s.Polls(tt.at); got != tt.want {
+			t.Errorf("Polls(%s) = %v, want %v", tt.at.Format("Mon 15:04"), got, tt.want)
+		}
+	}
+	if !(Source{}).Polls(day(6, 3, 0)) {
+		t.Error("a source with no days or hours does not poll")
+	}
+	if w := (Source{Days: "fri-mon"}); !w.Polls(day(6, 3, 0)) || w.Polls(day(1, 3, 0)) {
+		t.Error("fri-mon does not wrap the week")
+	}
+	if w := (Source{Days: "mon,wed"}); !w.Polls(day(2, 3, 0)) || w.Polls(day(1, 3, 0)) {
+		t.Error("mon,wed is not a list")
 	}
 }

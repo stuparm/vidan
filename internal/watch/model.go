@@ -25,6 +25,8 @@ var DefaultSymbols = map[string]string{
 	inbox.KindReviewsBlocked: "⊘",
 	inbox.KindVidan:          "!",
 	inbox.KindSourcesFailing: "✗",
+	inbox.KindReviewAsked:    "…",
+	inbox.KindAskEnded:       "·",
 
 	inbox.KindGitHubUnreachable:   "✗",
 	inbox.KindPipelinesOverBudget: "$",
@@ -57,6 +59,22 @@ func (s Symbols) Of(kind string) string {
 	return FallbackSymbol
 }
 
+// Verdicts are the pipelines' verdict symbols: pipeline → verdict → symbol.
+type Verdicts map[string]map[string]string
+
+// Of returns the symbol of the verdict a pipeline's notification tells of,
+// on its answered line or the verdict's own line, or "" when the pipeline
+// gives that verdict none.
+func (v Verdicts) Of(it inbox.Item) string {
+	if it.Pipeline == "" || it.Verdict == "" {
+		return ""
+	}
+	if it.Kind != it.Pipeline+".answered" && it.Kind != it.Pipeline+"."+it.Verdict {
+		return ""
+	}
+	return v[it.Pipeline][it.Verdict]
+}
+
 // View is what the screen shows.
 type View int
 
@@ -84,6 +102,7 @@ type Model struct {
 
 	Width, Height int
 	Symbols       Symbols
+	Verdicts      Verdicts
 	Now           time.Time
 
 	// Flash is a short message in the footer, until FlashUntil.
@@ -462,7 +481,7 @@ func (m *Model) drawList() []Line {
 // itemLine draws "  ✓ title ……… 3m": the symbol in a two-cell slot.
 func (m *Model) itemLine(it inbox.Item, selected bool) Line {
 	age := Age(m.Now.Sub(it.At))
-	sym := termtext.Clip(inbox.OneLine(m.Symbols.Of(it.Kind)), 2)
+	sym := termtext.Clip(inbox.OneLine(m.symbol(it)), 2)
 	// Two columns of margin, the symbol slot, a space, the title, a space
 	// before the age and the age's own column at the end.
 	room := m.Width - 2 - 2 - 1 - 1 - termtext.Width(age) - 1
@@ -470,9 +489,22 @@ func (m *Model) itemLine(it inbox.Item, selected bool) Line {
 	return Line{Left: left, Right: age, Reverse: selected}
 }
 
+// symbol is a notification's symbol: the one the configuration sets for its
+// kind, else its verdict's when its pipeline gives the verdict one, else its
+// kind's built-in one.
+func (m *Model) symbol(it inbox.Item) string {
+	if sym, ok := m.Symbols[it.Kind]; ok {
+		return sym
+	}
+	if sym := m.Verdicts.Of(it); sym != "" {
+		return sym
+	}
+	return m.Symbols.Of(it.Kind)
+}
+
 func (m *Model) drawDetail() []Line {
 	it := m.Detail.Item
-	head := m.Symbols.Of(it.Kind) + " " + it.Kind + " · " + Age(m.Now.Sub(it.At))
+	head := m.symbol(it) + " " + it.Kind + " · " + Age(m.Now.Sub(it.At))
 	lines := []Line{{Left: m.rule("├", inbox.OneLine(head), "┤")}}
 
 	text := m.Detail.Text

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/stuparm/vidan/internal/asks"
 	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/github"
 	"github.com/stuparm/vidan/internal/inbox"
@@ -227,6 +228,37 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		}
 		log.Info("reviews scheduled", attrs...)
 	}
+	// Review asks: the asks a source's items made are accepted in this loop,
+	// before tracking, since accepting one may start tracking its pull
+	// request (docs/asks.md).
+	var asker *asks.Consumer
+	if cfg.Review.Asks != nil {
+		if sched == nil {
+			log.Warn("review.asks is set but no reviews are scheduled (review.review_count): asks are not accepted")
+		} else {
+			repos := map[string]string{}
+			for name, r := range cfg.GitHub.Repos {
+				if r.Review != nil {
+					repos[strings.ToLower(name)] = name
+				}
+			}
+			asker = &asks.Consumer{Journal: j, Poller: p, Repos: repos, Reviewer: sched.Settings().Reviewer, Now: gh.Now, Log: log}
+			log.Info("review asks accepted from a source", "source", cfg.Review.Asks.Source)
+		}
+	}
+	askPass := func() {
+		if asker == nil || ctx.Err() != nil {
+			return
+		}
+		n, err := asker.Pass(ctx)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			log.Warn("review asks pass stopped; the next pass goes on from there", "accepted", n, "err", err)
+		case n > 0:
+			log.Info("review asks accepted", "count", n)
+		}
+	}
+
 	// tick runs the scheduler once, unless what it would decide on is stale
 	// or incomplete.
 	tick := func(tracked error) error {
@@ -299,6 +331,7 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 		} else {
 			log.Info("discovery pass", "found", discovered.Found, "new", discovered.New)
 		}
+		askPass()
 		tracked, trackErr := p.Track(ctx)
 		if trackErr != nil {
 			errs = append(errs, fmt.Errorf("tracking pass (tracked %d, events %d): %w", tracked.Tracked, tracked.Events, trackErr))
@@ -342,6 +375,7 @@ func runDaemon(ctx context.Context, args []string, log *slog.Logger) error {
 			nextDiscover = time.Now().Add(delay(cfg.GitHub.DiscoverEvery, err))
 		}
 		if !time.Now().Before(nextTrack) {
+			askPass()
 			res, err := p.Track(ctx)
 			if ctx.Err() != nil {
 				return stopped()

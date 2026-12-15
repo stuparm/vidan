@@ -38,8 +38,15 @@ const KindOverBudget = inbox.KindPipelinesOverBudget
 // items there are as already seen.
 func CursorKey(name string) string { return "pipeline:" + name }
 
-// jobTypes are the event types the Policy folds.
-var jobTypes = []event.Type{event.TypeJobQueued, event.TypeJobSkipped, event.TypeJobStarted, event.TypeJobFinished}
+// jobTypes are the event types the Policy folds: the job events, and
+// delivery.started, after which a job may have written outside.
+var jobTypes = []event.Type{event.TypeJobQueued, event.TypeJobSkipped, event.TypeJobStarted, event.TypeJobFinished,
+	event.TypeDeliveryStarted}
+
+// MaxTries is how many triages a group of a once pipeline gets at most: its
+// first, and retries of one that failed or was abandoned before its
+// delivery started.
+const MaxTries = 3
 
 // Policy is what the journal says about the jobs of one source's pipelines.
 // Jobs started from the command line (on-demand) are left out: they count
@@ -64,6 +71,7 @@ type job struct {
 	firstQueued, lastQueued   time.Time
 	waiting                   bool // its last event is job.queued
 	started, finished         bool
+	delivering                bool            // a delivery of it started: it may have written outside
 	queued                    event.JobQueued // its last job.queued
 }
 
@@ -71,7 +79,8 @@ type group struct {
 	cooledAt   time.Time // when its last triage was queued or it was seeded
 	lastTriage string    // its last triage job
 	seeded     bool      // it was seeded
-	ran        bool      // a triage of it started
+	tries      int       // how many triages of it started
+	final      bool      // a triage of it ended in a way that is not tried again
 }
 
 // New is the Policy of the source's pipelines (in configuration order: an
@@ -108,6 +117,13 @@ func (p *Policy) Apply(e event.Event) error {
 	}
 	if err := json.Unmarshal(e.Data, &d); err != nil {
 		return fmt.Errorf("pipeline policy: read %s (seq %d): %w", e.Type, e.Seq, err)
+	}
+	if e.Type == event.TypeDeliveryStarted {
+		// It names no pipeline: it belongs to a job already folded, if any.
+		if j := p.jobs[e.Subject.Job]; j != nil {
+			j.n, j.delivering = max(j.n, d.N), true
+		}
+		return nil
 	}
 	if p.byName[d.Pipeline] == nil {
 		return nil
@@ -153,10 +169,17 @@ func (p *Policy) Apply(e event.Event) error {
 	case event.TypeJobStarted:
 		j.started, j.waiting = true, false
 		if j.kind == event.JobTriage {
-			p.group(groupKey{j.pipeline, j.group}).ran = true
+			p.group(groupKey{j.pipeline, j.group}).tries++
 		}
 	case event.TypeJobFinished:
 		j.finished, j.waiting = true, false
+		// Only a triage that failed or was abandoned before its delivery
+		// started is tried again (once pipelines): any other may have
+		// posted, or answered.
+		retry := (d.Status == event.JobFailed || d.Status == event.JobAbandoned) && !j.delivering
+		if j.kind == event.JobTriage && j.started && !retry {
+			p.group(groupKey{j.pipeline, j.group}).final = true
+		}
 	}
 	return nil
 }
@@ -206,7 +229,8 @@ type count struct {
 //     nothing about it is decided until it is older;
 //   - a pipeline without its cursor records every group that is there as
 //     seeded, items the source holds included: its cooldown starts, no
-//     job, no note;
+//     job, no note; one with ignore_older seeds only the items older than
+//     it, and decides the rest as on any other poll;
 //   - an item seen when already older than its pipeline's ignore_older is
 //     recorded as seeded, and takes no part in its group's decision;
 //   - after a gap in polling longer than max_age, an item older than max_age
@@ -216,8 +240,11 @@ type count struct {
 //     new); one inside its cooldown with a new item gets a repeat note that
 //     refers to its last triage (none: no_report);
 //   - a pipeline with once triages a group at most once: one that was
-//     seeded or whose triage started gets nothing more, no repeat note
-//     either, and an out-of-scope item gets its skip note only when seen;
+//     seeded, or whose triage reached its delivery or ended other than
+//     failed or abandoned, gets nothing more, no repeat note either, and
+//     an out-of-scope item gets its skip note only when seen. A triage that
+//     failed or was abandoned before its delivery started is tried again
+//     after the cooldown, MaxTries triages in all;
 //   - a triage past the budget, or past a full queue, is not queued and the
 //     group's cooldown does not start: it is decided again on the next poll,
 //     and the refusal is recorded at most once per group per cooldown; notes
@@ -330,13 +357,20 @@ func (p *Policy) Decide(res source.Result) (Decision, error) {
 			g := groups[gk]
 			if seedAll {
 				// What the source holds is there too: freed later, it is no
-				// newer than the rest.
-				if seed := append(slices.Clone(g.present), g.held...); len(seed) > 0 {
-					if err := d.skip(pl.Name, name, "", event.SkipSeeded, "there at the pipeline's first poll", seed, false); err != nil {
+				// newer than the rest. With ignore_older only what is older
+				// than it is seeded, and the rest is decided below.
+				seed, why := append(slices.Clone(g.present), g.held...), "there at the pipeline's first poll"
+				if pl.IgnoreOlder > 0 {
+					seed, why = d.firstOld(pl, g), fmt.Sprintf("there at the pipeline's first poll, older than ignore_older (%s)", pl.IgnoreOlder)
+				}
+				if len(seed) > 0 {
+					if err := d.skip(pl.Name, name, "", event.SkipSeeded, why, seed, false); err != nil {
 						return Decision{}, err
 					}
 				}
-				continue
+				if pl.IgnoreOlder <= 0 {
+					continue
+				}
 			}
 			if len(g.handsOff) > 0 {
 				if err := d.skip(pl.Name, name, "", event.SkipHandsOff, g.handsOff[0].Skip, g.handsOff, false); err != nil {
@@ -410,6 +444,33 @@ func (d *decider) ignoreOlder(pl *config.Pipeline, groups map[groupKey]*items, s
 		g.out, g.reasons = out, reasons
 	}
 	return nil
+}
+
+// firstOld returns the items of a group, held ones included, that are older
+// than the pipeline's ignore_older at its first poll, and takes them out of
+// the group: it is decided on the rest, as on any poll.
+func (d *decider) firstOld(pl *config.Pipeline, g *items) []source.Item {
+	oldest := d.now.Add(-time.Duration(pl.IgnoreOlder))
+	old := func(it source.Item) bool { return it.OccurredAt.Before(oldest) }
+	var stale []source.Item
+	for _, it := range append(slices.Clone(g.present), g.held...) {
+		if old(it) {
+			stale = append(stale, it)
+		}
+	}
+	g.present = slices.DeleteFunc(g.present, old)
+	g.fresh = slices.DeleteFunc(g.fresh, old)
+	g.held = slices.DeleteFunc(g.held, old)
+	g.handsOff = slices.DeleteFunc(g.handsOff, old)
+	var out []source.Item
+	var reasons []string
+	for i, it := range g.out {
+		if !old(it) {
+			out, reasons = append(out, it), append(reasons, g.reasons[i])
+		}
+	}
+	g.out, g.reasons = out, reasons
+	return stale
 }
 
 // sortedGroups returns the names of a pipeline's groups, sorted.
@@ -538,7 +599,8 @@ func (d *decider) group(pl *config.Pipeline, c *count, gk groupKey, g *items, fr
 	gr := d.p.groups[gk]
 	busy := open || gr != nil && d.now.Sub(gr.cooledAt) < time.Duration(pl.Cooldown)
 	if pl.Once {
-		busy = open || gr != nil && (gr.seeded || gr.ran)
+		busy = open || gr != nil && (gr.seeded || gr.final || gr.tries >= MaxTries ||
+			gr.tries > 0 && d.now.Sub(gr.cooledAt) < time.Duration(pl.Cooldown))
 	}
 	switch {
 	case catchUp && len(fresh) == 0:

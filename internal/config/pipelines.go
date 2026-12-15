@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,22 +13,121 @@ import (
 	"github.com/stuparm/vidan/internal/outbound"
 )
 
-// Source is an executable vidan runs on a timer: it answers a poll with the
-// items it sees, such as the alerts that fire now (docs/sources.md).
+// Source is what vidan polls on a timer: it answers a poll with the
+// items it knows (docs/sources.md). It is an executable (Exec), or a guarded,
+// read-only Claude session that follows a skill (Session).
 type Source struct {
 	// Exec is the command: a path to an executable (its first element: "~/"
 	// is expanded, a relative path is relative to the configuration file),
 	// then its arguments, passed as they are.
 	Exec []string `yaml:"exec"`
+	// Session, instead of Exec, answers each poll with a session.
+	Session *SourceSession `yaml:"session"`
 	// Every is how often vidan polls it.
 	Every Span `yaml:"every"`
 	// Timeout caps one poll; it must be shorter than Every.
 	Timeout Span `yaml:"timeout"`
-	// Env is passed to it, besides a minimal environment.
+	// Env is passed to an Exec source, besides a minimal environment.
 	Env map[string]string `yaml:"env"`
-	// PassEnv names variables of vidan's own environment it also gets, when
-	// they are set, such as an API key kept out of the configuration file.
+	// PassEnv names variables of vidan's own environment an Exec source also
+	// gets, when they are set, such as an API key kept out of the
+	// configuration file.
 	PassEnv []string `yaml:"pass_env"`
+	// Days and Hours, when set, are when vidan polls, on the machine's
+	// clock: days such as "mon-fri" or "mon,wed,fri", hours such as
+	// "09:00-18:30". Outside them it does not poll. Each poll returns the
+	// whole set, so what came meanwhile is in the first poll inside them.
+	// Only the source review.asks reads may set them: a pipeline would take
+	// the gap for a catch-up and skip what came meanwhile.
+	Days  string `yaml:"days"`
+	Hours string `yaml:"hours"`
+}
+
+// SourceSession is a source answered by a session: a Stage whose skills
+// find the items with the Stage's tools, which only read. The source's
+// Timeout caps it; the Stage's own timeout is not set.
+type SourceSession struct {
+	Stage `yaml:",inline"`
+	// MinCalls is how many calls of its tools, each answered without an
+	// error, a poll must show; with fewer the poll fails, so that a session
+	// that never got to its tools cannot answer "nothing". Default 1.
+	MinCalls int `yaml:"min_calls"`
+	// Vars are the settings the skills read, given to the session with each
+	// poll.
+	Vars map[string]string `yaml:"vars"`
+}
+
+// Polls reports whether t is inside the source's Days and Hours (always,
+// when neither is set). The configuration was checked, so they parse.
+func (s Source) Polls(t time.Time) bool {
+	w, err := parseWindow(s.Days, s.Hours)
+	return err != nil || w.has(t.Local())
+}
+
+// window is when a source polls: the weekdays, and the minutes of the day
+// [from, to).
+type window struct {
+	days     [7]bool
+	from, to int
+}
+
+var weekdays = map[string]time.Weekday{"sun": time.Sunday, "mon": time.Monday, "tue": time.Tuesday, "wed": time.Wednesday,
+	"thu": time.Thursday, "fri": time.Friday, "sat": time.Saturday}
+
+// parseWindow reads days ("mon-fri", "mon,wed,fri", "sat-sun"; empty: every
+// day) and hours ("09:00-18:30"; empty: all day).
+func parseWindow(days, hours string) (window, error) {
+	w := window{from: 0, to: 24 * 60}
+	if strings.TrimSpace(days) == "" {
+		w.days = [7]bool{true, true, true, true, true, true, true}
+	}
+	for _, part := range strings.Split(days, ",") {
+		part = strings.TrimSpace(strings.ToLower(part))
+		if part == "" {
+			continue
+		}
+		first, last, isRange := strings.Cut(part, "-")
+		a, okA := weekdays[first]
+		b, okB := weekdays[last]
+		if !isRange {
+			b, okB = a, okA
+		}
+		if !okA || !okB {
+			return window{}, fmt.Errorf("days %q: use mon, tue, wed, thu, fri, sat, sun, a range such as mon-fri, or a list such as mon,wed", days)
+		}
+		for d := a; ; d = (d + 1) % 7 {
+			w.days[d] = true
+			if d == b {
+				break
+			}
+		}
+	}
+	if w.days == [7]bool{} {
+		return window{}, fmt.Errorf("days %q names no day", days)
+	}
+	if strings.TrimSpace(hours) != "" {
+		from, to, ok := strings.Cut(hours, "-")
+		f, errF := minuteOfDay(from)
+		t, errT := minuteOfDay(to)
+		if !ok || errF != nil || errT != nil || f >= t {
+			return window{}, fmt.Errorf("hours %q: use HH:MM-HH:MM, the first before the second, such as 09:00-18:30", hours)
+		}
+		w.from, w.to = f, t
+	}
+	return w, nil
+}
+
+func minuteOfDay(s string) (int, error) {
+	t, err := time.Parse("15:04", strings.TrimSpace(s))
+	if err != nil {
+		return 0, err
+	}
+	return t.Hour()*60 + t.Minute(), nil
+}
+
+func (w window) has(t time.Time) bool {
+	m := t.Hour()*60 + t.Minute()
+	return w.days[t.Weekday()] && m >= w.from && m < w.to
 }
 
 // Pipeline takes the items of one source and runs a job for each group of
@@ -51,15 +151,18 @@ type Pipeline struct {
 	MaxQueueAge Span `yaml:"max_queue_age"`
 	// Once gives each group at most one triage, for items that are work to
 	// answer once, such as tickets: a group that was seeded, or whose triage
-	// started, gets no other job and no note. A triage cancelled before it
-	// started does not count. Cooldown then only sets the defaults above.
+	// reached its delivery or ended other than failed or abandoned, gets no
+	// other job and no note. A triage cancelled before it started does not
+	// count, and one that failed or was abandoned before its delivery
+	// started is tried again after Cooldown, three triages in all.
 	Once bool `yaml:"once"`
 	// Settle waits this long after an item started (its occurred_at) before
 	// deciding anything about it, so that whoever filed it can finish, such
 	// as a ticket's tags.
 	Settle Span `yaml:"settle"`
 	// IgnoreOlder records an item that is already older than this when it is
-	// seen as seeded: no job. 0: no limit.
+	// seen as seeded: no job. At the pipeline's first poll it seeds only the
+	// items older than this, in place of everything there. 0: no limit.
 	IgnoreOlder Span `yaml:"ignore_older"`
 	// Window is the window an investigation scopes its first reads to.
 	Window Window `yaml:"window"`
@@ -72,18 +175,24 @@ type Pipeline struct {
 	// or that an item is out of scope.
 	Notes Notes `yaml:"notes"`
 	// Verdicts are the verdicts an investigation may give, with the symbol
-	// vidan watch shows for each.
+	// vidan watch shows for each on the pipeline's answered line and on the
+	// verdict's own line: one character or emoji, at most two cells wide.
 	Verdicts map[string]string `yaml:"verdicts"`
 	// Notify lists what makes a notification: failed, unknown (a delivery to
 	// check by hand), answered (one line per alert group that an overview
-	// answered) and any of Verdicts. Default: failed, unknown and answered.
+	// answered) and any of Verdicts (a line of its own, <pipeline>.<verdict>,
+	// one per group while it is open, when a posted overview has that
+	// verdict). Default: failed, unknown and answered.
 	Notify []string `yaml:"notify"`
 	// Knowledge keeps what runs learn about a group, per key.
 	Knowledge *Knowledge `yaml:"knowledge"`
 	// Vars are values the skills read, such as links to dashboards.
 	Vars map[string]string `yaml:"vars"`
-	// Redact are regular expressions whose matches every text delivered
-	// shows as [redacted].
+	// Redact are regular expressions whose matches show as [redacted]: in
+	// the investigation's answer as it is read (so in its report, the job's
+	// title, the inbox line, knowledge and the overview) and in every text
+	// delivered, notes and the fix line included. The items' data and the
+	// sessions' own logs in the run directory are kept as they are.
 	Redact []string `yaml:"redact"`
 	// LinkHosts are the hosts whose links a delivered text may keep; other
 	// links become code.
@@ -101,6 +210,10 @@ type Pipeline struct {
 	Investigate Stage `yaml:"investigate"`
 	// Delivery configures the delivery's session.
 	Delivery Delivery `yaml:"delivery"`
+	// Claim makes an item the user's own right before its investigation,
+	// when it has no holder (a ticket nobody is assigned to): one write,
+	// with deliver on only.
+	Claim *Claim `yaml:"claim"`
 	// Fix configures the pipeline's fixes; nil: none.
 	Fix *Fix `yaml:"fix"`
 }
@@ -188,7 +301,8 @@ type Stage struct {
 type Delivery struct {
 	Stage `yaml:",inline"`
 	// WriteTool is the one tool of Tools that writes. Its text argument's
-	// value is exactly {message}; {ref} may give where to write.
+	// value is exactly {message}; {ref} (the thread) and {key} (the item's
+	// key, such as a ticket's) may give where to write.
 	WriteTool string `yaml:"write_tool"`
 	// MessageCap is the longest text delivered, in characters; a longer
 	// report is cut, saying so. Default 4000.
@@ -214,6 +328,14 @@ type Delivery struct {
 	// checked as Link checks it. Without it a note in thread mode is not
 	// posted.
 	Find *Stage `yaml:"find"`
+}
+
+// Claim configures the claim session: a Stage with one write tool whose
+// arguments are all pinned values, the item's key as {key}.
+type Claim struct {
+	Stage `yaml:",inline"`
+	// WriteTool is the one tool of Tools that writes.
+	WriteTool string `yaml:"write_tool"`
 }
 
 // DeliveryLink builds the link to an item's message from the reference the
@@ -369,6 +491,24 @@ func (c Config) validatePipelines() []error {
 	for _, p := range c.Pipelines {
 		used[p.Source] = true
 	}
+	if a := c.Review.Asks; a != nil {
+		_, ok := c.Sources[a.Source]
+		switch {
+		case a.Source == "":
+			add("review.asks.source is required")
+		case !ok:
+			add("review.asks.source %q is not a source", a.Source)
+		case used[a.Source]:
+			add("review.asks.source %q also feeds a pipeline: a source feeds pipelines or asks, not both", a.Source)
+		}
+		if !slices.ContainsFunc(slices.Collect(maps.Values(c.GitHub.Repos)), func(r Repo) bool { return r.Review != nil }) {
+			add("review.asks needs a repository with review rules: only their pull requests can be asked for")
+		}
+		if n := c.Review.ReviewCount; n != nil && *n == 0 {
+			add("review.asks needs reviews: with review_count 0 an asked pull request would wait forever")
+		}
+		used[a.Source] = true
+	}
 	for _, name := range sortedSourceNames(c.Sources) {
 		s := c.Sources[name]
 		at := "sources[" + name + "]"
@@ -376,6 +516,10 @@ func (c Config) validatePipelines() []error {
 			add("%s: the name may hold only a-z, 0-9, '_' and '-' (at most 40), and no '/'", at)
 		}
 		switch {
+		case s.Session != nil && len(s.Exec) > 0:
+			add("%s has exec and session: give one", at)
+		case s.Session != nil:
+			errs = append(errs, s.validateSession(at)...)
 		case len(s.Exec) == 0:
 			add("%s.exec is required", at)
 		case !strings.HasPrefix(s.Exec[0], "/"):
@@ -383,6 +527,12 @@ func (c Config) validatePipelines() []error {
 		}
 		if s.Every < minSourceEvery {
 			add("%s.every %s is below %s", at, s.Every, minSourceEvery)
+		}
+		if _, err := parseWindow(s.Days, s.Hours); err != nil {
+			add("%s: %v", at, err)
+		}
+		if (s.Days != "" || s.Hours != "") && (c.Review.Asks == nil || c.Review.Asks.Source != name) {
+			add("%s: days and hours are only for the source review.asks reads: a pipeline would take the gap they leave for a catch-up, and skip what came meanwhile", at)
 		}
 		if s.Timeout < Span(time.Second) || s.Timeout >= s.Every {
 			add("%s.timeout %s must be at least 1s and shorter than every (%s)", at, s.Timeout, s.Every)
@@ -399,15 +549,20 @@ func (c Config) validatePipelines() []error {
 			}
 		}
 		if !used[name] {
-			add("%s is used by no pipeline", at)
+			add("%s is used by no pipeline and not by review.asks", at)
 		}
 	}
-	if len(c.Pipelines) > 0 {
+	sessions := slices.ContainsFunc(slices.Collect(maps.Values(c.Sources)), func(s Source) bool { return s.Session != nil })
+	if len(c.Pipelines) > 0 || sessions {
+		who := "pipelines"
+		if len(c.Pipelines) == 0 {
+			who = "session sources"
+		}
 		if c.Review.Claude == nil {
-			add("pipelines need review.claude: the CLI and the login their sessions run on")
+			add("%s need review.claude: the CLI and the login their sessions run on", who)
 		}
 		if c.Review.SkillsDir == "" {
-			add("pipelines need review.skills_dir: the skills their sessions read")
+			add("%s need review.skills_dir: the skills their sessions read", who)
 		}
 	}
 	if c.MaxConcurrentRuns < 1 || c.MaxConcurrentRuns > maxMaxConcurrent {
@@ -419,6 +574,28 @@ func (c Config) validatePipelines() []error {
 	}
 	for _, p := range c.Pipelines {
 		readTools = append(readTools, p.Investigate.Tools...)
+		// A claim's and a delivery's tools but their write tool only read,
+		// and so do a delivery's find tools.
+		for _, t := range p.Delivery.Tools {
+			if t != p.Delivery.WriteTool {
+				readTools = append(readTools, t)
+			}
+		}
+		if f := p.Delivery.Find; f != nil {
+			readTools = append(readTools, f.Tools...)
+		}
+		if cl := p.Claim; cl != nil {
+			for _, t := range cl.Tools {
+				if t != cl.WriteTool {
+					readTools = append(readTools, t)
+				}
+			}
+		}
+	}
+	for _, name := range sortedSourceNames(c.Sources) {
+		if ss := c.Sources[name].Session; ss != nil {
+			readTools = append(readTools, ss.Tools...)
+		}
 	}
 	names := map[string]bool{}
 	for i, p := range c.Pipelines {
@@ -490,6 +667,8 @@ func (c Config) validatePipelines() []error {
 				add("%s.verdicts: %q is a kind vidan uses itself", at, v)
 			case !event.NotificationName.MatchString(p.Name + "." + v):
 				add("%s.verdicts: the notification kind %s.%s is over 40 characters", at, p.Name, v)
+			case !isSymbol(p.Verdicts[v]):
+				add("%s.verdicts[%s] %q is not one symbol of one or two cells", at, v, p.Verdicts[v])
 			}
 		}
 		for _, n := range p.Notify {
@@ -539,11 +718,84 @@ func (c Config) validatePipelines() []error {
 		}
 		errs = append(errs, p.Investigate.validate(at+".investigate", nil)...)
 		errs = append(errs, p.validateDelivery(at+".delivery", readTools)...)
+		if p.Claim != nil {
+			errs = append(errs, p.validateClaim(at+".claim", readTools)...)
+			if c.Sources[p.Source].Session != nil {
+				add("%s.claim: source %s is a session source: who holds its items is a model's reading, and a claim takes an item on the source's word", at, p.Source)
+			}
+		}
 	}
 	for _, name := range c.GitHub.RepoNames() {
 		if b := c.GitHub.Repos[name].Base; b != "" && !validBranch(b) {
 			add("github.repos[%s].base %q is not a branch name", name, b)
 		}
+	}
+	return errs
+}
+
+// validateWriteArgs checks a write tool's rules: placeholders only of those
+// named, every argument a required value vidan sets, none holding a
+// forbidden word.
+func (p Pipeline) validateWriteArgs(at, tool string, args guard.Args, placeholders ...string) []error {
+	var errs []error
+	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	if err := args.Validate(placeholders...); err != nil {
+		add("%s.tool_args[%s]: %v", at, tool, err)
+	}
+	for _, k := range sortedGuardKeys(args) {
+		a := args[k]
+		if a.Type != "" {
+			add("%s.tool_args[%s].%s: a write tool's argument may not be a %s the model sets; leave it out", at, tool, k, a.Type)
+		}
+		if a.Value != nil {
+			if w, found := outbound.Forbidden(*a.Value, p.Forbidden...); found {
+				add("%s.tool_args[%s].%s holds %q, which vidan never writes", at, tool, k, w)
+			}
+		}
+		// A rule that lets the model choose (a match) would be chosen by a
+		// model that has just read text an item can steer.
+		if a.Value == nil || !a.Required {
+			add("%s.tool_args[%s].%s: every argument of a write tool is a required value; vidan sets them all", at, tool, k)
+		}
+	}
+	return errs
+}
+
+// validateClaim checks the claim stage: one write tool, every argument a
+// pinned value ({key} the only placeholder), and no other tool that writes.
+func (p Pipeline) validateClaim(at string, readTools []string) []error {
+	c := p.Claim
+	read := c.Stage
+	read.Tools = slices.DeleteFunc(slices.Clone(c.Tools), func(t string) bool { return t == c.WriteTool })
+	read.ToolArgs = map[string]guard.Args{}
+	for t, a := range c.ToolArgs {
+		if t != c.WriteTool {
+			read.ToolArgs[t] = a
+		}
+	}
+	read.MaxCalls = map[string]int{}
+	for t, n := range c.MaxCalls {
+		if t != c.WriteTool {
+			read.MaxCalls[t] = n
+		}
+	}
+	errs := read.validate(at, nil)
+	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	switch {
+	case c.WriteTool == "":
+		add("%s.write_tool is required: the one tool that writes", at)
+	case !slices.Contains(c.Tools, c.WriteTool):
+		add("%s.write_tool %s is not in tools", at, c.WriteTool)
+	case c.ToolArgs[c.WriteTool] == nil:
+		add("%s.tool_args has no rules for the write tool %s", at, c.WriteTool)
+	default:
+		if slices.Contains(readTools, c.WriteTool) {
+			add("%s.write_tool %s is also a tool that reads (of a review, a source, an investigation, a claim or a delivery): only a claim or a delivery may write", at, c.WriteTool)
+		}
+		if n, ok := c.MaxCalls[c.WriteTool]; ok && n != 1 {
+			add("%s.max_calls[%s]: the write tool runs once", at, c.WriteTool)
+		}
+		errs = append(errs, p.validateWriteArgs(at, c.WriteTool, c.ToolArgs[c.WriteTool], "key")...)
 	}
 	return errs
 }
@@ -607,8 +859,44 @@ func (s Stage) validate(at string, placeholders []string) []error {
 	return errs
 }
 
+// minSessionEvery is the least Every of a session source: each poll is a
+// paid session.
+const minSessionEvery = Span(time.Minute)
+
+// validateSession checks a session source: its stage (the source's Timeout
+// caps it), at least one tool, and nothing an exec source alone has.
+func (s Source) validateSession(at string) []error {
+	var errs []error
+	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	ss := s.Session
+	if ss.Timeout != 0 {
+		add("%s.session.timeout is not set: the source's timeout caps the session", at)
+	}
+	st := ss.Stage
+	st.Timeout = s.Timeout
+	errs = append(errs, st.validate(at+".session", nil)...)
+	if len(ss.Tools) == 0 {
+		add("%s.session.tools lists none: the tools it finds the items with", at)
+	}
+	if ss.MinCalls < 0 {
+		add("%s.session.min_calls %d must not be negative", at, ss.MinCalls)
+	}
+	for _, k := range slices.Sorted(maps.Keys(ss.Vars)) {
+		if !envName.MatchString(k) {
+			add("%s.session.vars: %q is not a name (letters, digits and _)", at, k)
+		}
+	}
+	if len(s.Env) > 0 || len(s.PassEnv) > 0 {
+		add("%s: env and pass_env are for exec sources; a session source takes session.vars and session.env", at)
+	}
+	if s.Every < minSessionEvery {
+		add("%s.every %s is below %s, the least for a session source", at, s.Every, minSessionEvery)
+	}
+	return errs
+}
+
 // validateDelivery checks the delivery stage: only its write tool's rules
-// may use {message} and {ref}, and that tool writes nowhere else.
+// may use {message}, {ref} and {key}, and that tool writes nowhere else.
 func (p Pipeline) validateDelivery(at string, readTools []string) []error {
 	d := p.Delivery
 	// The stage without its write tool: its read tools, whose rules may use
@@ -642,36 +930,18 @@ func (p Pipeline) validateDelivery(at string, readTools []string) []error {
 		return errs
 	}
 	if slices.Contains(readTools, d.WriteTool) {
-		add("%s.write_tool %s is also a tool of an investigation or a review: only a delivery may write", at, d.WriteTool)
+		add("%s.write_tool %s is also a tool that reads (of a review, a source, an investigation, a claim or a delivery): only a claim or a delivery may write", at, d.WriteTool)
 	}
 	args := d.ToolArgs[d.WriteTool]
-	if err := args.Validate("message", "ref"); err != nil {
-		add("%s.tool_args[%s]: %v", at, d.WriteTool, err)
-	}
+	errs = append(errs, p.validateWriteArgs(at, d.WriteTool, args, "message", "ref", "key")...)
 	text := false
-	for _, k := range sortedGuardKeys(args) {
-		a := args[k]
-		if a.Type != "" {
-			add("%s.tool_args[%s].%s: a write tool's argument may not be a %s the model sets; leave it out", at, d.WriteTool, k, a.Type)
-		}
+	for _, a := range args {
 		if a.Value != nil && *a.Value == "{message}" && a.Required {
 			text = true
-		}
-		if a.Value != nil {
-			if w, found := outbound.Forbidden(*a.Value, p.Forbidden...); found {
-				add("%s.tool_args[%s].%s holds %q, which vidan never writes", at, d.WriteTool, k, w)
-			}
 		}
 	}
 	if !text {
 		add("%s.tool_args[%s]: one required argument's value must be exactly {message}: the text vidan gives", at, d.WriteTool)
-	}
-	// A rule that lets the model choose (a match) would be chosen by a model
-	// that has just read text an alert can steer.
-	for _, k := range sortedGuardKeys(args) {
-		if a := args[k]; a.Value == nil || !a.Required {
-			add("%s.tool_args[%s].%s: every argument of a write tool is a required value; vidan sets them all", at, d.WriteTool, k)
-		}
 	}
 	labelVars := func(text string) []string {
 		vars := []string{}

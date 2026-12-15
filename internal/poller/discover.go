@@ -149,6 +149,47 @@ func (p *Poller) discover(ctx context.Context, subject event.Subject, item githu
 	if err != nil {
 		return false, fmt.Errorf("%s#%d: %w", subject.Repo, subject.PR, err)
 	}
+	return p.recordDiscovered(ctx, subject, pr, query)
+}
+
+// Ensure makes sure vidan discovered and tracks the pull request repo#number,
+// which no discovery query may find, such as one a review ask names
+// (docs/asks.md): it reads the pull request from GitHub, records it as
+// discovered by query when it is new, and tracks it like any other. It
+// returns the pull request as GitHub shows it now, and its subject, whose
+// repository is spelled as GitHub spells it. A repository the poller does not
+// watch is refused.
+//
+// Only the loop that runs Discover and Track may call it: a tracking cursor
+// is written whole, and two writers would lose each other's progress.
+func (p *Poller) Ensure(ctx context.Context, repo string, number int, query string) (github.PullRequest, event.Subject, error) {
+	if !p.watches(repo) {
+		return github.PullRequest{}, event.Subject{}, fmt.Errorf("%s is not watched", repo)
+	}
+	pr, err := p.gh.PullRequest(ctx, repo, number)
+	if err != nil {
+		return github.PullRequest{}, event.Subject{}, fmt.Errorf("%s#%d: %w", repo, number, err)
+	}
+	subject := event.Subject{Repo: repo, PR: number}
+	if pr.Base.Repo != nil && strings.EqualFold(pr.Base.Repo.FullName, repo) {
+		subject.Repo = pr.Base.Repo.FullName
+	}
+	known, err := p.journal.Has(ctx, event.DerivedKey(event.TypePRDiscovered, subject))
+	if err != nil {
+		return pr, subject, err
+	}
+	if known {
+		err = p.retrack(ctx, subject, github.SearchItem{NodeID: pr.NodeID, Number: number, Repo: subject.Repo, Title: pr.Title, State: pr.State})
+	} else {
+		_, err = p.recordDiscovered(ctx, subject, pr, query)
+	}
+	return pr, subject, err
+}
+
+// recordDiscovered records pr as discovered by query, and starts tracking it, unless
+// its discovery is recorded already; it reports whether it recorded it.
+func (p *Poller) recordDiscovered(ctx context.Context, subject event.Subject, pr github.PullRequest, query string) (bool, error) {
+	key := event.DerivedKey(event.TypePRDiscovered, subject)
 	payload := event.PRDiscovered{
 		NodeID:    pr.NodeID,
 		Title:     pr.Title,

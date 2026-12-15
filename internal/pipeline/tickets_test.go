@@ -59,7 +59,8 @@ func TestOnce(t *testing.T) {
 
 // TestOnceCancelled: a triage cancelled before it started does not count,
 // whether max_queue_age or a daemon's start cancelled it: the ticket is
-// queued again. One that started and was abandoned counts.
+// queued again at once. One that started and was abandoned counts as a try:
+// it is tried again only after the cooldown (TestOnceRetry).
 func TestOnceCancelled(t *testing.T) {
 	short := func(p *config.Pipeline) { p.MaxQueueAge = config.Span(10 * m) }
 	h := newHarness(t, ticket("support", short))
@@ -103,6 +104,63 @@ func TestOnceCancelled(t *testing.T) {
 	want(t, "abandoned after it started", h.at(18*m).poll(a), "")
 }
 
+// TestOnceRetry: under once, a triage that failed or was abandoned before its
+// delivery started is tried again after the cooldown, MaxTries times in all;
+// one that reached its delivery, or ended any other way, is the ticket's
+// last.
+func TestOnceRetry(t *testing.T) {
+	h := newHarness(t, ticket("support"))
+	h.at(0).poll()
+	// run starts the group's last queued triage and ends it with status,
+	// after a delivery.started when delivering.
+	run := func(group, status string, delivering bool) {
+		t.Helper()
+		qs := h.queued(event.JobTriage, group)
+		q := qs[len(qs)-1]
+		var p event.JobQueued
+		json.Unmarshal(q.Data, &p)
+		h.start(q)
+		n := p.N + 2
+		if delivering {
+			h.worker(event.TypeDeliveryStarted, q.Subject.Job, n, event.SourceEngine, event.DeliveryStarted{N: n, Kind: event.DeliverReport})
+			n++
+		}
+		h.worker(event.TypeJobFinished, q.Subject.Job, n, event.SourceEngine,
+			event.JobFinished{N: n, Pipeline: p.Pipeline, Group: p.Group, Kind: p.Kind, Status: status})
+	}
+
+	a := tk("T-1", "v1", t0.Add(m), "")
+	want(t, "a new ticket", h.at(1*m).poll(a), "queue triage T-1 T-1")
+	h.at(2 * m)
+	run("T-1", event.JobFailed, false)
+	want(t, "failed, inside the cooldown", h.at(20*m).poll(a), "")
+	want(t, "failed, after the cooldown", h.at(32*m).poll(a), "queue triage T-1 T-1")
+	h.at(33 * m)
+	run("T-1", event.JobAbandoned, false)
+	want(t, "abandoned, after the cooldown", h.at(63*m).poll(a), "queue triage T-1 T-1")
+	h.at(64 * m)
+	run("T-1", event.JobFailed, false)
+	want(t, "after MaxTries", h.at(200*m).poll(a), "")
+
+	// Reached its delivery, or not delivered, or done: final.
+	b := tk("T-2", "v1", t0.Add(201*m), "")
+	c := tk("T-3", "v1", t0.Add(201*m), "")
+	d := tk("T-4", "v1", t0.Add(201*m), "")
+	e := tk("T-5", "v1", t0.Add(201*m), "")
+	want(t, "four new tickets", h.at(202*m).poll(a, b, c, d, e),
+		"queue triage T-2 T-2; queue triage T-3 T-3; queue triage T-4 T-4; queue triage T-5 T-5")
+	h.at(203 * m)
+	run("T-2", event.JobFailed, true)
+	run("T-3", event.JobAbandoned, true)
+	run("T-4", event.JobNotDelivered, false)
+	run("T-5", event.JobDone, false)
+	want(t, "final ones, after the cooldown", h.at(300*m).poll(a, b, c, d, e), "")
+
+	// A restarted daemon folds the same.
+	h.restart(ticket("support"))
+	want(t, "after a restart", h.at(301*m).poll(a, b, c, d, e), "")
+}
+
 // TestSettle: nothing is decided about a ticket until it is older than
 // settle; a tag added meanwhile routes it.
 func TestSettle(t *testing.T) {
@@ -141,6 +199,22 @@ func TestIgnoreOlder(t *testing.T) {
 	want(t, "the held one freed", h.at(2*m).poll(moved, freed), "")
 	young := tk("T-3", "v1", t0.Add(-time.Hour), "")
 	want(t, "a young one", h.at(3*m).poll(moved, freed, young), "queue triage T-3 T-3")
+}
+
+// TestFirstPollIgnoreOlder: a pipeline with ignore_older seeds at its first
+// poll only what is older than it; a younger ticket is decided as on any
+// poll: triaged, or, held by the source, recorded as hands_off and triaged
+// once it is free.
+func TestFirstPollIgnoreOlder(t *testing.T) {
+	h := newHarness(t, ticket("support", ignoreOlder(72*time.Hour)))
+	old := tk("T-1", "v1", t0.Add(-96*time.Hour), "")
+	young := tk("T-2", "v1", t0.Add(-time.Hour), "")
+	held := tk("T-3", "v1", t0.Add(-time.Hour), "assigned to someone")
+	heldOld := tk("T-4", "v1", t0.Add(-96*time.Hour), "assigned to someone")
+	want(t, "first poll", h.at(0).poll(old, young, held, heldOld), "skip seeded T-1 T-1; queue triage T-2 T-2; skip hands_off T-3 T-3; skip seeded T-4 T-4")
+	want(t, "same tickets", h.at(1*m).poll(old, young, held, heldOld), "")
+	freed := tk("T-3", "v2", t0.Add(-time.Hour), "")
+	want(t, "the young held one freed", h.at(2*m).poll(old, young, freed, heldOld), "queue triage T-3 T-3")
 }
 
 // TestHandsOffTicket: a ticket the source holds is recorded as hands_off and
@@ -219,4 +293,22 @@ func mustAbandon(t *testing.T, p *Policy, now time.Time) []event.Event {
 		t.Fatal(err)
 	}
 	return evs
+}
+
+// TestOnceRetryAfterClaim: a claim is a stage, not a delivery: a triage that
+// claimed its ticket and then failed is tried again after the cooldown.
+func TestOnceRetryAfterClaim(t *testing.T) {
+	h := newHarness(t, ticket("support"))
+	h.at(0).poll()
+	a := tk("T-1", "v1", t0.Add(m), "")
+	want(t, "a new ticket", h.at(1*m).poll(a), "queue triage T-1 T-1")
+	q := h.queued(event.JobTriage, "T-1")[0]
+	var p event.JobQueued
+	json.Unmarshal(q.Data, &p)
+	h.at(2 * m).start(q)
+	h.worker(event.TypeStageFinished, q.Subject.Job, p.N+2, event.SourceEngine,
+		event.StageFinished{N: p.N + 2, Stage: event.StageClaim, Status: event.StageSucceeded})
+	h.worker(event.TypeJobFinished, q.Subject.Job, p.N+3, event.SourceEngine,
+		event.JobFinished{N: p.N + 3, Pipeline: p.Pipeline, Group: p.Group, Kind: p.Kind, Status: event.JobFailed, Stage: event.StageInvestigate})
+	want(t, "after the cooldown", h.at(32*m).poll(a), "queue triage T-1 T-1")
 }

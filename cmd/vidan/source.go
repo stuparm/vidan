@@ -45,8 +45,8 @@ func runSource(ctx context.Context, args []string, out io.Writer) error {
 
 // runSourceTest polls a configured source once, as the daemon would (with no
 // cursor), and prints the items it accepted, the problems it found, and what
-// the source wrote to stderr. It writes nothing: not the journal, not the
-// items' data.
+// the source wrote to stderr. It writes nothing to the journal and keeps no
+// items' data; a session source's session keeps its files, as each poll's.
 func runSourceTest(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("source test", flag.ContinueOnError)
 	asJSON := flags.Bool("json", false, "print the answer as JSON, with each item's labels and data")
@@ -66,8 +66,7 @@ func runSourceTest(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	src, ok := cfg.Sources[name]
-	if !ok {
+	if _, ok := cfg.Sources[name]; !ok {
 		names := slices.Sorted(maps.Keys(cfg.Sources))
 		if len(names) == 0 {
 			return fmt.Errorf("%s has no sources", cfgPath)
@@ -80,7 +79,7 @@ func runSourceTest(ctx context.Context, args []string, out io.Writer) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	start := time.Now()
-	a, stderr, err := source.Ask(ctx, src, source.Request{Op: "poll", Protocol: source.Protocol, Now: start.UTC()})
+	a, stderr, err := askOnce(ctx, cfg, name, source.Request{Op: "poll", Protocol: source.Protocol, Now: start.UTC()})
 	took := time.Since(start)
 	if err != nil {
 		printStderr(out, stderr)

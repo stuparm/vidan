@@ -83,6 +83,11 @@ func (r *Runner) Run(ctx context.Context, j Job, n int) (Outcome, error) {
 		return finish(event.JobFinished{Status: event.JobFailed, Stage: stage, Error: err.Error(), ErrorKind: kind, ErrorClass: class})
 	}
 
+	// Someone else took the item since it was queued: not ours to answer.
+	if why := j.taken(); why != "" {
+		out.Err = fmt.Errorf("the item is taken: %s", why)
+		return finish(event.JobFinished{Status: event.JobNotDelivered, Stage: event.StageClaim, Error: out.Err.Error()})
+	}
 	sets, err := r.sets(j.Pipeline)
 	if err != nil {
 		return failed(event.StageInvestigate, err, event.ErrorVidan, event.ClassEngine)
@@ -125,6 +130,26 @@ func (r *Runner) Run(ctx context.Context, j Job, n int) (Outcome, error) {
 	setPR := func(prState string) {
 		if err := r.setPR(jk, out.Delivered.URL, prState); err != nil {
 			r.progress("job %s: the knowledge file's pr: was not set: %v", j.ID, err)
+		}
+	}
+	// Claim an item nobody holds, right before its investigation. A failed
+	// claim fails the job before anything else is written (it may be tried
+	// again: no delivery started).
+	if j.Pipeline.Claim != nil && j.Pipeline.Deliver == "on" && len(j.Items) > 0 && j.Items[0].HeldBy == "" {
+		r.progress("job %s: claiming %s", j.ID, j.Items[0].Key)
+		cstage, err := Claim(ctx, r.Env, d, j.Pipeline, sets.claim, TargetOf(j, ""))
+		out.CostUSD += cstage.Session.TotalCostUSD
+		if err != nil {
+			return failed(event.StageClaim, err, event.ErrorVidan, event.ClassEngine)
+		}
+		if werr := r.write(context.WithoutCancel(ctx), event.TypeStageFinished, j.ID, n, cstage.Finished(n, j.Pipeline.Claim.Model)); werr != nil {
+			return out, werr
+		}
+		n++
+		if cstage.Status != event.StageSucceeded {
+			out.Err = fmt.Errorf("%s", cstage.Error)
+			return finish(event.JobFinished{Status: event.JobFailed, Stage: event.StageClaim, Error: cstage.Error,
+				ErrorKind: cstage.ErrorKind, ErrorClass: cstage.ErrorClass})
 		}
 	}
 	r.progress("job %s: investigating %s", j.ID, j.Group)
@@ -183,6 +208,11 @@ func (r *Runner) Run(ctx context.Context, j Job, n int) (Outcome, error) {
 			return out, err
 		}
 	}
+	// Re-checked right before the write: taken meanwhile, nothing is posted.
+	if why := j.taken(); why != "" {
+		out.Err = fmt.Errorf("the item is taken: %s", why)
+		return finish(event.JobFinished{Status: event.JobNotDelivered, Stage: event.StageDeliver, Error: out.Err.Error()})
+	}
 	started := event.DeliveryStarted{N: n, Kind: event.DeliverReport, Mode: event.DeliverySkill, Level: event.LevelOn, Attempt: 1}
 	started.TextSHA = shaOf(text)
 	inserted, err := r.writeInserted(context.WithoutCancel(ctx), event.TypeDeliveryStarted, j.ID, n, started)
@@ -196,7 +226,7 @@ func (r *Runner) Run(ctx context.Context, j Job, n int) (Outcome, error) {
 	n++
 	r.progress("job %s: delivering", j.ID)
 	// A new message, or in thread mode a reply to the item's message.
-	dstage, del, err := Deliver(ctx, r.Env, d, j.Pipeline, sets.deliver, text, thread)
+	dstage, del, err := Deliver(ctx, r.Env, d, j.Pipeline, sets.deliver, text, TargetOf(j, thread))
 	out.CostUSD += dstage.Session.TotalCostUSD
 	out.Delivered = del
 	if err != nil {
@@ -213,10 +243,18 @@ func (r *Runner) Run(ctx context.Context, j Job, n int) (Outcome, error) {
 	switch del.Status {
 	case event.DeliveryPosted, event.DeliveryUnknown:
 		o, err := finish(event.JobFinished{Status: event.JobDone, Stage: event.StageDeliver})
-		if err == nil && r.Fixes && del.Status == event.DeliveryPosted && FixGate(j.Pipeline, inv) {
-			handed = true
-			o.Fix = &FixHandover{Job: j, Dir: d, Inv: inv, Report: del, Overview: text, Thread: thread,
+		if err == nil && r.Fixes && del.Status == event.DeliveryPosted && j.Pipeline.Fix != nil {
+			h := &FixHandover{Job: j, Dir: d, Inv: inv, Report: del, Overview: text, Thread: thread,
 				AlertLink: alertLink, N: n + 1, learn: setPR}
+			switch {
+			case FixGate(j.Pipeline, inv):
+				handed, o.Fix = true, h
+			case j.Pipeline.Fix.Publish == "on":
+				// No fix session, but a fix that publishes always says
+				// whether there is a pull request, and why not.
+				h.Skip = SkipLowConfidence
+				handed, o.Fix = true, h
+			}
 		}
 		return o, err
 	}
@@ -225,7 +263,7 @@ func (r *Runner) Run(ctx context.Context, j Job, n int) (Outcome, error) {
 		ErrorKind: dstage.ErrorKind, ErrorClass: dstage.ErrorClass})
 }
 
-type stageSets struct{ investigate, find, deliver skillset.Set }
+type stageSets struct{ claim, investigate, find, deliver skillset.Set }
 
 // sets loads the stages' skills now, so a job runs with the skills on disk
 // when it starts.
@@ -244,6 +282,11 @@ func (r *Runner) sets(p config.Pipeline) (stageSets, error) {
 		}
 		if f := p.Delivery.Find; f != nil {
 			if s.find, err = lib.Set(f.Skills); err != nil {
+				return stageSets{}, err
+			}
+		}
+		if c := p.Claim; c != nil {
+			if s.claim, err = lib.Set(c.Skills); err != nil {
 				return stageSets{}, err
 			}
 		}

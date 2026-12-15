@@ -32,6 +32,11 @@ type NotificationCreated struct {
 	// and group replaces it.
 	Pipeline string `json:"pipeline,omitempty"`
 	Group    string `json:"group,omitempty"`
+	// Verdict is the verdict of the investigation a pipeline's notification
+	// tells of, which picks the symbol vidan watch shows for it. Missing
+	// from notifications added before it was recorded: an older reader
+	// ignores it.
+	Verdict string `json:"verdict,omitempty"`
 }
 
 // NotificationDismissed is the payload of TypeNotificationDismissed.

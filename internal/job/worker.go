@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/stuparm/vidan/internal/config"
@@ -25,7 +26,11 @@ type Worker struct {
 	// Latest is the source runner's last poll: a job takes the data of its
 	// items still there from it, so a job queued a while ago, or a chronic
 	// one, reads the alerts as they are now.
-	Latest   func() ([]source.Item, time.Time, bool)
+	Latest func() ([]source.Item, time.Time, bool)
+	// Gone says whether an item the latest poll does not have is gone
+	// (source.Runner.Gone): one it could not read this time is not. Nil:
+	// every item it does not have is.
+	Gone     func(key string) bool
 	ItemsDir string
 	// Slots caps the jobs running at once across workers
 	// (max_concurrent_runs): a worker holds one while its job runs.
@@ -125,6 +130,9 @@ func (w *Worker) Next(ctx context.Context) (ran bool, err error) {
 	}
 	w.log().Info("job started", "pipeline", q.Pipeline, "group", q.Group, "job", q.ID, "kind", q.Kind, "chronic", q.Chronic)
 	jb := Job{ID: q.ID, Pipeline: w.Pipeline, Group: q.Group, Kind: q.Kind, Chronic: q.Chronic, Items: items, Of: q.Of, Reason: q.Reason}
+	if len(items) > 0 {
+		jb.Taken = w.taken(items[0].Key)
+	}
 	run := w.Runner.Run
 	if q.Kind != event.JobTriage {
 		run = w.Runner.RunNote
@@ -150,6 +158,32 @@ func (w *Worker) Next(ctx context.Context) (ran bool, err error) {
 		w.log().Error("vidan failed a pipeline job", "pipeline", q.Pipeline, "group", q.Group, "job", q.ID, "err", out.Err)
 	}
 	return true, nil
+}
+
+// taken is a job's re-check for a pipeline that claims its items (nil for
+// one that does not): the item named key is taken when the latest poll has
+// the source holding it for someone else, or says it is gone (closed). An
+// item the poll could not read is not. Before any poll nothing is known.
+func (w *Worker) taken(key string) func() string {
+	if w.Pipeline.Claim == nil || w.Latest == nil {
+		return nil
+	}
+	return func() string {
+		items, _, ok := w.Latest()
+		if !ok {
+			return ""
+		}
+		i := slices.IndexFunc(items, func(it source.Item) bool { return it.Key == key })
+		switch {
+		case i < 0 && w.Gone != nil && !w.Gone(key):
+			return ""
+		case i < 0:
+			return "the source no longer reports it"
+		case items[i].Skip != "":
+			return items[i].Skip
+		}
+		return ""
+	}
 }
 
 // items are a job's items with their data: as the latest poll has them for
@@ -252,16 +286,23 @@ func (w *Worker) log() *slog.Logger {
 }
 
 // handOver queues a delivered triage's fix in the lane; a full lane, or
-// none, ends the fix as skipped.
+// none, ends the fix as skipped. A fix that runs no session (h.Skip) only
+// posts its line: that runs here, on the job's run slot, so it never takes
+// the lane's place or its fix slot from a fix that runs.
 func (w *Worker) handOver(ctx context.Context, h *FixHandover) {
 	if w.fixes == nil {
-		w.Runner.DropFix(ctx, h, "fixes do not run here")
+		w.Runner.DropFix(ctx, h, "fixes do not run here", false)
+		return
+	}
+	if h.Skip != "" {
+		out := w.Runner.RunFixLine(ctx, h)
+		w.log().Info("fix skipped", "pipeline", w.Pipeline.Name, "group", h.Job.Group, "job", h.Job.ID, "reason", out.Reason)
 		return
 	}
 	select {
 	case w.fixes <- h:
 	default:
-		w.Runner.DropFix(ctx, h, "the fix lane was busy")
+		w.Runner.DropFix(ctx, h, "the fix lane was busy", true)
 		w.log().Info("fix skipped: the lane is busy", "pipeline", w.Pipeline.Name, "job", h.Job.ID)
 	}
 }
@@ -276,7 +317,7 @@ func (w *Worker) fixLane(ctx context.Context, done chan<- struct{}) {
 			for {
 				select {
 				case h := <-w.fixes:
-					w.Runner.DropFix(ctx, h, "the daemon stopped before the fix started")
+					w.Runner.DropFix(ctx, h, "the daemon stopped before the fix started", false)
 				default:
 					return
 				}
@@ -302,7 +343,7 @@ func (w *Worker) runFix(ctx context.Context, h *FixHandover) {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
 		case <-ctx.Done():
-			w.Runner.DropFix(ctx, h, "the daemon stopped before the fix started")
+			w.Runner.DropFix(ctx, h, "the daemon stopped before the fix started", false)
 			return
 		}
 	}

@@ -28,7 +28,13 @@ const (
 //     new line;
 //   - failed: one open line per group, also for an overview that was not
 //     posted (a note not posted is no failure);
-//   - unknown: always a line: each such delivery needs a look by hand.
+//   - unknown: always a line: each such delivery needs a look by hand;
+//   - a verdict listed in notify: a delivered overview with that verdict
+//     adds its own line, <pipeline>.<verdict>, one per group while it is
+//     open, besides the answered line.
+//
+// The answered and verdict lines carry the verdict, whose symbol vidan
+// watch shows.
 //
 // It is not for on-demand jobs: their user saw them run.
 func (r *Runner) notify(ctx context.Context, j Job, out Outcome) error {
@@ -40,19 +46,26 @@ func (r *Runner) notify(ctx context.Context, j Job, out Outcome) error {
 	switch {
 	case out.Delivered.Status == event.DeliveryUnknown && want(NotifyUnknown):
 		return r.addNote(ctx, j, NotifyUnknown, fmt.Sprintf("%s: check by hand whether the overview of %s was posted", p.Name, j.Group),
-			"The delivery's write was allowed but its result never came: it may have been posted. It is never retried.\n\nReport: "+out.Report, "", false)
+			"The delivery's write was allowed but its result never came: it may have been posted. It is never retried.\n\nReport: "+out.Report, "", "", false)
 	case out.Status == event.JobFailed && want(NotifyFailed):
 		return r.addNote(ctx, j, NotifyFailed, fmt.Sprintf("%s: the job for %s failed", p.Name, j.Group),
-			fmt.Sprintf("%v\n\nReport: %s", out.Err, out.Report), "", true)
+			fmt.Sprintf("%v\n\nReport: %s", out.Err, out.Report), "", "", true)
 	case out.Status == event.JobNotDelivered && j.Kind == event.JobTriage && want(NotifyFailed):
 		// An investigation nobody would see otherwise.
 		return r.addNote(ctx, j, NotifyFailed, fmt.Sprintf("%s: the overview of %s was not posted", p.Name, j.Group),
-			fmt.Sprintf("%v\n\nReport: %s", out.Err, out.Report), "", true)
-	case out.Status == event.JobDone && out.Delivered.Status == event.DeliveryPosted && out.Investigation != nil && want(NotifyAnswered):
+			fmt.Sprintf("%v\n\nReport: %s", out.Err, out.Report), "", "", true)
+	case out.Status == event.JobDone && out.Delivered.Status == event.DeliveryPosted && out.Investigation != nil:
 		inv := out.Investigation
 		title := fmt.Sprintf("%s: answered · %s · %s", j.Group, inv.Verdict, inv.RootCause)
 		body := fmt.Sprintf("Verdict %s, confidence %s.\n%s\n\nOverview: %s\nReport: %s", inv.Verdict, inv.Confidence, inv.RootCause, out.Delivered.URL, out.Report)
-		return r.answered(ctx, j, title, body, out.Delivered.URL, inv.Verdict)
+		if want(NotifyAnswered) {
+			if err := r.answered(ctx, j, title, body, out.Delivered.URL, inv.Verdict); err != nil {
+				return err
+			}
+		}
+		if want(inv.Verdict) {
+			return r.addNote(ctx, j, inv.Verdict, title, body, out.Delivered.URL, inv.Verdict, true)
+		}
 	}
 	return nil
 }
@@ -65,7 +78,7 @@ func (r *Runner) answered(ctx context.Context, j Job, title, body, url, verdict 
 		if err != nil {
 			return err
 		}
-		return r.addNote(ctx, j, NotifyAnswered, title, body, url, false)
+		return r.addNote(ctx, j, NotifyAnswered, title, body, url, verdict, false)
 	}
 	prev, err := r.lastVerdict(ctx, j)
 	if err != nil {
@@ -81,7 +94,7 @@ func (r *Runner) answered(ctx context.Context, j Job, title, body, url, verdict 
 	if _, err := r.Journal.Append(context.WithoutCancel(ctx), d); err != nil {
 		return err
 	}
-	return r.addNote(ctx, j, NotifyAnswered, title, body, url, false)
+	return r.addNote(ctx, j, NotifyAnswered, title, body, url, verdict, false)
 }
 
 // openNote is the group's open notification of kind, if any.
@@ -121,9 +134,10 @@ func (r *Runner) lastVerdict(ctx context.Context, j Job) (string, error) {
 	return verdict, nil
 }
 
-// addNote adds a notification of the pipeline's kind <pipeline>.<suffix>;
-// with onePerGroup, not while the group has one open.
-func (r *Runner) addNote(ctx context.Context, j Job, suffix, title, body, url string, onePerGroup bool) error {
+// addNote adds a notification of the pipeline's kind <pipeline>.<suffix>,
+// with the verdict it tells of, if any; with onePerGroup, not while the
+// group has one open.
+func (r *Runner) addNote(ctx context.Context, j Job, suffix, title, body, url, verdict string, onePerGroup bool) error {
 	kind := j.Pipeline.Name + "." + suffix
 	if onePerGroup {
 		open, err := r.openNote(ctx, j, kind)
@@ -136,7 +150,7 @@ func (r *Runner) addNote(ctx context.Context, j Job, suffix, title, body, url st
 	}
 	_, _, err := inbox.Add(context.WithoutCancel(ctx), r.Journal, inbox.Notification{
 		Kind: kind, Title: strings.TrimSpace(title), Body: body, URL: url, Key: suffix + ":" + j.ID,
-		Pipeline: j.Pipeline.Name, Group: j.Group,
+		Pipeline: j.Pipeline.Name, Group: j.Group, Verdict: verdict,
 	}, r.Producer, r.now())
 	return err
 }

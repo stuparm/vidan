@@ -16,14 +16,16 @@ import (
 
 // The kinds of vidan's own notifications.
 const (
-	KindReviewPosted   = "review.posted"   // the daemon posted a review on its pull request
-	KindReviewDone     = "review.done"     // the daemon reviewed a pull request; the review is not posted (yet)
-	KindReviewFailed   = "review.failed"   // a daemon review failed
-	KindPostFailed     = "post.failed"     // a review could not be posted
-	KindReviewsHalted  = "reviews.halted"  // the scheduler stopped starting reviews
-	KindReviewsBlocked = "reviews.blocked" // no review can start until something is fixed
-	KindVidan          = "vidan"           // about vidan itself, such as a restart it needs
-	KindSourcesFailing = "sources.failing" // a source's polls keep failing
+	KindReviewPosted   = "review.posted"    // the daemon posted a review on its pull request
+	KindReviewDone     = "review.done"      // the daemon reviewed a pull request; the review is not posted (yet)
+	KindReviewFailed   = "review.failed"    // a daemon review failed
+	KindPostFailed     = "post.failed"      // a review could not be posted
+	KindReviewsHalted  = "reviews.halted"   // the scheduler stopped starting reviews
+	KindReviewsBlocked = "reviews.blocked"  // no review can start until something is fixed
+	KindVidan          = "vidan"            // about vidan itself, such as a restart it needs
+	KindSourcesFailing = "sources.failing"  // a source's polls keep failing
+	KindReviewAsked    = "review.asked"     // an ask for a review was accepted; the review follows
+	KindAskEnded       = "review.ask_ended" // an ask ended without a review of its own (docs/asks.md)
 
 	KindGitHubUnreachable   = "github.unreachable"    // GitHub has not answered for a while, the machine awake
 	KindPipelinesOverBudget = "pipelines.over_budget" // a pipeline's budget is spent: groups get no job for now
@@ -80,7 +82,8 @@ func (n *Notifier) Pass(ctx context.Context, now time.Time) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("journal cursor %s %q: %w", cursorKey, value, err)
 	}
-	facts, err := n.Journal.Read(ctx, journal.Query{AfterSeq: after, Types: []event.Type{event.TypeRunFinished, event.TypeCommentPosted}})
+	facts, err := n.Journal.Read(ctx, journal.Query{AfterSeq: after,
+		Types: []event.Type{event.TypeRunFinished, event.TypeCommentPosted, event.TypeClosed, event.TypeMerged}})
 	if err != nil || len(facts) == 0 {
 		return 0, err
 	}
@@ -99,6 +102,24 @@ func (n *Notifier) Pass(ctx context.Context, now time.Time) (int, error) {
 	var batch journal.Batch
 	dismissed := make(map[string]bool)
 	for _, e := range facts {
+		if e.Type == event.TypeClosed || e.Type == event.TypeMerged {
+			// An ask still waiting for its review ends with its pull request.
+			for _, old := range open {
+				// A close from before the ask (the first tracking pass of a
+				// pull request records its whole history) ends nothing.
+				if dismissed[old.ID] || old.Kind != KindReviewAsked || old.Source != event.SourceEngine ||
+					old.PR != e.Subject.PR || !strings.EqualFold(old.Repo, e.Subject.Repo) || e.OccurredAt.Before(old.At) {
+					continue
+				}
+				evs, err := askEnded(old, "closed before its review", now)
+				if err != nil {
+					return 0, err
+				}
+				batch.Events = append(batch.Events, evs...)
+				dismissed[old.ID] = true
+			}
+			continue
+		}
 		if e.Source != event.SourceEngine || e.Subject.RunID == "" {
 			continue
 		}
@@ -166,11 +187,27 @@ func supersedes(newer Notification, old Item) bool {
 	}
 	switch newer.Kind {
 	case KindReviewDone, KindReviewPosted:
-		return old.Kind == KindReviewDone || old.Kind == KindReviewPosted || old.Kind == KindReviewFailed || old.Kind == KindPostFailed
+		return old.Kind == KindReviewDone || old.Kind == KindReviewPosted || old.Kind == KindReviewFailed || old.Kind == KindPostFailed ||
+			old.Kind == KindReviewAsked
 	case KindReviewFailed:
-		return old.Kind == KindReviewFailed
+		return old.Kind == KindReviewFailed || old.Kind == KindReviewAsked
 	}
 	return false
+}
+
+// askEnded dismisses the notification of an ask that waited for its review,
+// and adds one that tells why it ended without one.
+func askEnded(old Item, why string, now time.Time) ([]event.Event, error) {
+	d, err := DismissEvent(old.ID, why, Engine, now)
+	if err != nil {
+		return nil, err
+	}
+	ev, _, err := NewEvent(Notification{Kind: KindAskEnded, Title: old.Title + " · " + why, Body: old.Body,
+		URL: old.URL, Repo: old.Repo, PR: old.PR, Key: "ended:" + old.ID}, Engine, now)
+	if err != nil {
+		return nil, err
+	}
+	return []event.Event{d, ev}, nil
 }
 
 // notification is the notification a fact gives, if any.

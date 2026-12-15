@@ -55,7 +55,8 @@ func Message(p config.Pipeline, j Job, inv *Investigation, events string) (text,
 	}
 	text = outbound.Chat(Redact(p, join(strings.TrimSpace(inv.Summary))), p.LinkHosts, p.Delivery.MessageCap)
 	if w, found := outbound.Forbidden(text, p.Forbidden...); found {
-		return outbound.Chat(join(Withheld), p.LinkHosts, p.Delivery.MessageCap), w, nil
+		// The title line is posted either way: it is redacted too.
+		return outbound.Chat(Redact(p, join(Withheld)), p.LinkHosts, p.Delivery.MessageCap), w, nil
 	}
 	return text, "", nil
 }
@@ -254,17 +255,35 @@ The file ` + "`message.md`" + ` in your working directory holds the exact text t
 // result), none is failed, and a write allowed whose result never came
 // (the session was stopped) is unknown: it may have been written.
 //
-// ref is the thread to reply in (a message's reference): the write tool's
-// arguments pinned to {ref} get it, and without a thread they are dropped,
-// so the session can only post a new message. In thread mode there is no
-// new message: without a thread nothing runs and nothing is written.
-func Deliver(ctx context.Context, env Env, d *Dir, p config.Pipeline, set skillset.Set, text, ref string) (Stage, Delivered, error) {
-	return deliverIn(ctx, env, d, p, set, text, ref, event.StageDeliver)
+// to says where: its Ref is the thread to reply in (a message's
+// reference): the write tool's arguments pinned to {ref} get it, and without
+// a thread they are dropped, so the session can only post a new message. In
+// thread mode there is no new message: without a thread nothing runs and
+// nothing is written. Its Key is the item's, for arguments pinned to {key}.
+func Deliver(ctx context.Context, env Env, d *Dir, p config.Pipeline, set skillset.Set, text string, to Target) (Stage, Delivered, error) {
+	return deliverIn(ctx, env, d, p, set, text, to, event.StageDeliver)
+}
+
+// Target is where a delivery writes: Ref, the thread to reply in (empty: a
+// new message), and Key, the item's key (a ticket's comment tool writes to
+// that ticket through an argument pinned to {key}). URL is the item's own
+// page: the link of a posted write whose result names none.
+type Target struct{ Ref, Key, URL string }
+
+// TargetOf is the target of job j's deliveries replying in thread ref: its
+// first item's key and page.
+func TargetOf(j Job, ref string) Target {
+	t := Target{Ref: ref, Key: j.Group}
+	if len(j.Items) > 0 {
+		t.Key, t.URL = j.Items[0].Key, j.Items[0].URL
+	}
+	return t
 }
 
 // deliverIn is Deliver with the session in d's directory name: a job's
 // second delivery (its fix line) gets a directory of its own.
-func deliverIn(ctx context.Context, env Env, d *Dir, p config.Pipeline, set skillset.Set, text, ref, name string) (Stage, Delivered, error) {
+func deliverIn(ctx context.Context, env Env, d *Dir, p config.Pipeline, set skillset.Set, text string, to Target, name string) (Stage, Delivered, error) {
+	ref := to.Ref
 	dl := p.Delivery
 	stage := Stage{Name: event.StageDeliver, Dir: filepath.Join(d.Path, name)}
 	sum := sha256.Sum256([]byte(text))
@@ -290,7 +309,7 @@ func deliverIn(ctx context.Context, env Env, d *Dir, p config.Pipeline, set skil
 				args = maps.Clone(args)
 				maps.DeleteFunc(args, func(_ string, a guard.Arg) bool { return a.Value != nil && *a.Value == "{ref}" })
 			}
-			bound, err := args.Bind(map[string]string{"message": text, "ref": ref})
+			bound, err := args.Bind(map[string]string{"message": text, "ref": ref, "key": to.Key})
 			if err != nil {
 				return stage, out, err
 			}
@@ -356,6 +375,9 @@ func deliverIn(ctx context.Context, env Env, d *Dir, p config.Pipeline, set skil
 		}
 		out.Status = event.DeliveryPosted
 		out.Ref, out.URL = writeResult(text)
+		if out.URL == "" && pinsKey(dl) {
+			out.URL = to.URL // written on the item's own page, such as a comment
+		}
 	}
 	result := struct {
 		Delivered

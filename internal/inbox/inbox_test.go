@@ -26,6 +26,23 @@ func openJournal(t *testing.T) (*journal.Journal, string) {
 	return j, path
 }
 
+// TestVerdict: a pipeline's notification keeps its verdict, which picks the
+// line's symbol; one that is not a verdict name is refused.
+func TestVerdict(t *testing.T) {
+	ctx := context.Background()
+	j, _ := openJournal(t)
+	if _, _, err := Add(ctx, j, Notification{Kind: "core.answered", Title: "G answered", Pipeline: "core", Group: "G", Verdict: "impact"}, Engine, at); err != nil {
+		t.Fatal(err)
+	}
+	items, err := Load(ctx, j, false)
+	if err != nil || len(items) != 1 || items[0].Verdict != "impact" || items[0].Pipeline != "core" {
+		t.Fatalf("items %+v, %v", items, err)
+	}
+	if _, _, err := Add(ctx, j, Notification{Kind: "core.answered", Title: "x", Verdict: "Not One"}, Engine, at); err == nil {
+		t.Error("a bad verdict was accepted")
+	}
+}
+
 func TestAddLoadDismiss(t *testing.T) {
 	ctx := context.Background()
 	j, _ := openJournal(t)

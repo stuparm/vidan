@@ -45,6 +45,11 @@ type Notifications struct {
 	// it, in place of the built-in one: one character, or an emoji, at most
 	// two cells wide.
 	Symbols map[string]string `yaml:"symbols"`
+
+	// Verdicts are the pipelines' verdict symbols, pipeline → verdict →
+	// symbol, which vidan watch shows on a line about an investigation with
+	// that verdict. LoadNotifications fills it from pipelines[].verdicts.
+	Verdicts map[string]map[string]string `yaml:"-"`
 }
 
 // maxSymbolRunes bounds a symbol: an emoji with a variation selector, or a
@@ -58,20 +63,27 @@ func (n Notifications) validate() []error {
 		if !event.NotificationName.MatchString(kind) {
 			errs = append(errs, fmt.Errorf("notifications.symbols: kind %q is not lower-case letters, digits, '.', '_' or '-' (at most 40)", kind))
 		}
-		w := termtext.Width(sym)
-		if sym == "" || strings.ContainsFunc(sym, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) ||
-			utf8.RuneCountInString(sym) > maxSymbolRunes || w < 1 || w > 2 {
+		if !isSymbol(sym) {
 			errs = append(errs, fmt.Errorf("notifications.symbols[%s] %q is not one symbol of one or two cells", kind, sym))
 		}
 	}
 	return errs
 }
 
+// isSymbol reports whether sym is one symbol of one or two cells: a
+// character or an emoji, never text or a control character.
+func isSymbol(sym string) bool {
+	w := termtext.Width(sym)
+	return sym != "" && !strings.ContainsFunc(sym, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) &&
+		utf8.RuneCountInString(sym) <= maxSymbolRunes && w >= 1 && w <= 2
+}
+
 // LoadNotifications reads only what vidan watch needs: the notifications
-// section. The whole file is decoded strictly, so a typo anywhere is still an
-// error, but only the notifications section is validated, so that watching
-// the inbox works without a GitHub configuration. A missing file gives the
-// defaults.
+// section and the pipelines' verdict symbols. The whole file is decoded
+// strictly, so a typo anywhere is still an error, but only the notifications
+// section is validated, so that watching the inbox works without a GitHub
+// configuration; a verdict symbol that is not one symbol is left out (Load
+// refuses it). A missing file gives the defaults.
 func LoadNotifications(path string) (Notifications, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -90,7 +102,22 @@ func LoadNotifications(path string) (Notifications, error) {
 	if err := errors.Join(c.Notifications.validate()...); err != nil {
 		return Notifications{}, fmt.Errorf("config %s: %w", path, err)
 	}
-	return c.Notifications, nil
+	n := c.Notifications
+	for _, p := range c.Pipelines {
+		for v, sym := range p.Verdicts {
+			if p.Name == "" || !isSymbol(sym) {
+				continue
+			}
+			if n.Verdicts == nil {
+				n.Verdicts = map[string]map[string]string{}
+			}
+			if n.Verdicts[p.Name] == nil {
+				n.Verdicts[p.Name] = map[string]string{}
+			}
+			n.Verdicts[p.Name][v] = sym
+		}
+	}
+	return n, nil
 }
 
 // Review configures the review queue: which pull requests wait for a review.
@@ -149,6 +176,11 @@ type Review struct {
 	// separate session with Read, Grep and Glob only, which lists candidate
 	// bugs that the review then verifies (see docs/reviews.md).
 	BugPass *BugPass `yaml:"bug_pass"`
+
+	// Asks, when set, lets the items of a source ask for reviews: an item
+	// that links a pull request of a repository with review rules makes it
+	// wait for one review, whoever wrote it (docs/asks.md).
+	Asks *Asks `yaml:"asks"`
 }
 
 // BugPass configures the bug pass. Its session runs on review.claude's CLI,
@@ -267,6 +299,12 @@ type RepoReview struct {
 	// private repository, a pull request from the repository itself, and one
 	// whose author is the token's user. Needs review.reviewer claude.
 	Post bool `yaml:"post"`
+}
+
+// Asks is review.asks.
+type Asks struct {
+	// Source names the source whose items ask. It feeds no pipeline.
+	Source string `yaml:"source"`
 }
 
 // Posting returns the repositories whose reviews the daemon posts, sorted.

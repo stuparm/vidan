@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stuparm/vidan/internal/claude"
 	"github.com/stuparm/vidan/internal/guard"
 )
 
@@ -213,6 +214,34 @@ func TestRunSandbox(t *testing.T) {
 		change(&s)
 		if _, err := Run(context.Background(), s); err == nil {
 			t.Errorf("%s: the session ran", name)
+		}
+	}
+}
+
+// TestCheckInitConnectors: the account's claude.ai connectors may show in
+// the init line (the CLI loads them in the background, and sometimes they
+// are there before it prints it); any other MCP server is refused.
+func TestCheckInitConnectors(t *testing.T) {
+	check := checkInit("9.9.9", []string{"Read", "ToolSearch"})
+	init := func(servers ...string) claude.Init {
+		i := claude.Init{Tools: []string{"Read", "ToolSearch"}, PermissionMode: "dontAsk", Version: "9.9.9"}
+		for _, s := range servers {
+			i.MCPServers = append(i.MCPServers, json.RawMessage(s))
+		}
+		return i
+	}
+	if err := check(init(`{"name":"claude.ai Chat","status":"pending"}`, `{"name":"claude.ai Mail","status":"needs-auth"}`)); err != nil {
+		t.Errorf("connectors: %v", err)
+	}
+	for name, s := range map[string]string{
+		"local":       `{"name":"grafana","status":"connected"}`,
+		"bare prefix": `{"name":"claude.ai","status":"connected"}`,
+		"lookalike":   `{"name":"claude.aiX","status":"connected"}`,
+		"no name":     `{"status":"connected"}`,
+		"not json":    `"claude.ai Chat"`,
+	} {
+		if err := check(init(`{"name":"claude.ai Chat","status":"pending"}`, s)); err == nil || !strings.Contains(err.Error(), "MCP server") {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

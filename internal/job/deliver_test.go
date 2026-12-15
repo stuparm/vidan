@@ -1,6 +1,7 @@
 package job
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -88,10 +89,15 @@ func TestMessage(t *testing.T) {
 	if text, _, _ := Message(rp, j, &secret, found); strings.Contains(text, "abc123def") || !strings.Contains(text, "curl -H '"+Redacted+"' failed") {
 		t.Errorf("redact: %q", text)
 	}
+	// The title line of a withheld overview is posted too: it is redacted.
+	rp.Redact = []string{`ApiDown`}
+	if text, w, _ := Message(rp, j, &bad, found); w != "projectx" || strings.Contains(text, "ApiDown") || !strings.Contains(text, Redacted) {
+		t.Errorf("withheld, redacted: %q, %q", text, w)
+	}
 	// The summary's links are made safe.
 	leak := *inv
 	leak.Summary = "see https://evil.example/x and <!here>"
-	if text, _, _ := Message(p, j, &leak, found); !strings.HasSuffix(text, "see `https://evil.example/x` and @here") {
+	if text, _, _ := Message(p, j, &leak, found); !strings.HasSuffix(text, "see `https://evil.example/x` and `@here`") {
 		t.Errorf("leak: %q", text)
 	}
 }
@@ -147,7 +153,7 @@ func TestDeliver(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d := newDir(t)
 			env := Env{Claude: config.Claude{Bin: deliveryCLI(t, tt.allow, tt.result)}, Guard: "/usr/bin/true"}
-			stage, out, err := Deliver(context.Background(), env, d, dmPipeline(), skillset.Set{}, "the text\n", "")
+			stage, out, err := Deliver(context.Background(), env, d, dmPipeline(), skillset.Set{}, "the text\n", Target{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +183,7 @@ func TestDeliverThread(t *testing.T) {
 	for _, thread := range []string{"1796650000.000100", ""} {
 		d := newDir(t)
 		env := Env{Claude: config.Claude{Bin: deliveryCLI(t, true, sent)}, Guard: "/usr/bin/true"}
-		stage, out, err := Deliver(context.Background(), env, d, p, skillset.Set{}, "note\n", thread)
+		stage, out, err := Deliver(context.Background(), env, d, p, skillset.Set{}, "note\n", Target{Ref: thread})
 		if err != nil || out.Status != event.DeliveryPosted {
 			t.Fatalf("thread %q: %+v, %v", thread, out, err)
 		}
@@ -208,7 +214,7 @@ func TestDeliverThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := Env{Claude: config.Claude{Bin: bin}, Guard: "/usr/bin/true"}
-	stage, out, err := Deliver(context.Background(), env, d, p, skillset.Set{}, "note\n", "")
+	stage, out, err := Deliver(context.Background(), env, d, p, skillset.Set{}, "note\n", Target{})
 	if err != nil || out.Status != event.DeliveryFailed || out.Reason != NoThread || out.AllowedWrites != 0 {
 		t.Fatalf("thread mode without a thread: %+v, %v", out, err)
 	}
@@ -217,5 +223,43 @@ func TestDeliverThread(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stage.Dir, "policy.json")); err == nil {
 		t.Error("thread mode without a thread wrote a policy")
+	}
+}
+
+// TestDeliverNoLink: a chat write whose result names no link has no link:
+// the item's own page is not where the message went.
+func TestDeliverNoLink(t *testing.T) {
+	env := Env{Claude: config.Claude{Bin: deliveryCLI(t, true, `{"ok":true}`)}, Guard: "/usr/bin/true"}
+	_, out, err := Deliver(context.Background(), env, newDir(t), dmPipeline(), skillset.Set{}, "note\n",
+		Target{Key: "a1", URL: "https://alerts.example.com/a1"})
+	if err != nil || out.Status != event.DeliveryPosted || out.URL != "" {
+		t.Fatalf("delivered %+v, %v", out, err)
+	}
+}
+
+// TestDeliverKey: an argument pinned to {key} gets the item's key (a
+// ticket's comment tool writes to that ticket); a posted write whose result
+// names no link takes the item's own page as its link.
+func TestDeliverKey(t *testing.T) {
+	p := dmPipeline()
+	const tool = "mcp__tracker__comment"
+	key, msg := "{key}", "{message}"
+	p.Delivery.Tools, p.Delivery.WriteTool = []string{tool}, tool
+	p.Delivery.ToolArgs = map[string]guard.Args{tool: {"issueId": {Value: &key, Required: true}, "body": {Value: &msg, Required: true}}}
+	d := newDir(t)
+	bin := deliveryCLI(t, true, `{"id":"c-1","body":"note"}`)
+	b, _ := os.ReadFile(bin)
+	if err := os.WriteFile(bin, bytes.ReplaceAll(b, []byte(send), []byte(tool)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{Claude: config.Claude{Bin: bin}, Guard: "/usr/bin/true"}
+	stage, out, err := Deliver(context.Background(), env, d, p, skillset.Set{}, "note\n", Target{Key: "T-7", URL: "https://tickets.example.com/T-7"})
+	if err != nil || out.Status != event.DeliveryPosted || out.URL != "https://tickets.example.com/T-7" {
+		t.Fatalf("delivered %+v, %v", out, err)
+	}
+	var pol guard.Policy
+	pb, _ := os.ReadFile(filepath.Join(stage.Dir, "policy.json"))
+	if err := json.Unmarshal(pb, &pol); err != nil || *pol.MCP[tool]["issueId"].Value != "T-7" || *pol.MCP[tool]["body"].Value != "note\n" {
+		t.Errorf("policy %s", pb)
 	}
 }

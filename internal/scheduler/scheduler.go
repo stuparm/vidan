@@ -36,24 +36,15 @@ import (
 // Unlimited is the budget count without a limit.
 const Unlimited = -1
 
-// Caps on one head, so that a head that fails cannot spend the budget again
-// and again. They are constants, not settings: vidan queue computes with the
-// settings the daemon recorded, and an older daemon recorded none of these.
+// Caps on one head: see package queue, which folds the runs of a head for
+// the queue and the scheduler alike.
 const (
-	// MaxAttempts is how many runs of one head the reviewer starts at most,
-	// whatever their status.
-	MaxAttempts = 4
-	// MaxFailures is how many failed runs of one head whose session ran
-	// (it took a turn or cost something) end that head.
-	MaxFailures = 2
+	MaxAttempts = queue.MaxAttempts
+	MaxFailures = queue.MaxFailures
 	// MaxFailuresInARow is how many failed sessions in a row halt the
 	// scheduler: the environment is broken, not the pull requests.
 	MaxFailuresInARow = 3
 )
-
-// terminalKinds end a head after one failed run: the same input would fail,
-// and spend, the same again.
-var terminalKinds = []string{event.ErrorBudget, event.ErrorTimeout, event.ErrorPrepare}
 
 // ErrHalted is returned by Tick once the scheduler has halted.
 var ErrHalted = errors.New("scheduler halted")
@@ -122,13 +113,6 @@ type Plan struct {
 	Next                  *Item // the run to start now, if any
 }
 
-// headStats is what the reviewer's runs say about one head.
-type headStats struct {
-	attempts, failures int
-	terminal           bool
-	reviewedAt         time.Time
-}
-
 // Compute computes the plan from the queue and the journal's run events, as of
 // now.
 //
@@ -136,33 +120,9 @@ type headStats struct {
 // and one may have reviewed with only some of the skills or as of another
 // time, so it neither marks a head as reviewed nor uses the budget.
 func Compute(q queue.Queue, events []event.Event, s Settings, now time.Time) (Plan, error) {
-	runs := make(map[string]*Run)
-	finished := make(map[string]event.RunFinished)
-	finishedAt := make(map[string]time.Time)
-	for _, e := range events {
-		if e.Source == event.SourceCLI {
-			continue
-		}
-		switch e.Type {
-		case event.TypeRunStarted:
-			var p event.RunStarted
-			if err := json.Unmarshal(e.Data, &p); err != nil {
-				return Plan{}, fmt.Errorf("seq %d (%s): %w", e.Seq, e.Type, err)
-			}
-			runs[e.Subject.RunID] = &Run{
-				ID: e.Subject.RunID, Repo: e.Subject.Repo, PR: e.Subject.PR, Head: p.HeadSHA,
-				Reviewer: p.Reviewer, StartedAt: e.OccurredAt, EventID: e.ID,
-			}
-		case event.TypeRunFinished:
-			var p event.RunFinished
-			if err := json.Unmarshal(e.Data, &p); err != nil {
-				return Plan{}, fmt.Errorf("seq %d (%s): %w", e.Seq, e.Type, err)
-			}
-			if _, done := finished[e.Subject.RunID]; !done { // the first one wins
-				finished[e.Subject.RunID] = p
-				finishedAt[e.Subject.RunID] = e.OccurredAt
-			}
-		}
+	runs, err := queue.Runs(events)
+	if err != nil {
+		return Plan{}, err
 	}
 
 	var plan Plan
@@ -170,40 +130,16 @@ func Compute(q queue.Queue, events []event.Event, s Settings, now time.Time) (Pl
 	if s.Budget.Count > 0 {
 		plan.WindowStart = now.Add(-s.Budget.Interval)
 	}
-	heads := make(map[string]*headStats)
-	for id, r := range runs {
-		f, done := finished[id]
-		if !done {
-			plan.Open = append(plan.Open, *r)
+	for _, r := range runs {
+		if r.Finished == nil {
+			plan.Open = append(plan.Open, Run{ID: r.ID, Repo: r.Repo, PR: r.PR, Head: r.Head, Reviewer: r.Reviewer,
+				StartedAt: r.StartedAt, EventID: r.EventID})
 		}
-		if r.Reviewer != s.Reviewer {
-			continue
-		}
-		k := headKey(r.Repo, r.PR, r.Head)
-		h := heads[k]
-		if h == nil {
-			h = &headStats{}
-			heads[k] = h
-		}
-		h.attempts++
-		if s.Budget.Count > 0 && r.StartedAt.After(plan.WindowStart) {
+		if r.Reviewer == s.Reviewer && s.Budget.Count > 0 && r.StartedAt.After(plan.WindowStart) {
 			inWindow = append(inWindow, r.StartedAt)
 		}
-		switch {
-		case !done:
-		case f.Status == event.RunSucceeded:
-			if at := finishedAt[id]; at.After(h.reviewedAt) {
-				h.reviewedAt = at
-			}
-		case f.Status == event.RunFailed:
-			if slices.Contains(terminalKinds, f.ErrorKind) {
-				h.terminal = true
-			}
-			if f.Turns > 0 || f.CostUSD > 0 {
-				h.failures++
-			}
-		}
 	}
+	heads := queue.Heads(runs, s.Reviewer)
 	slices.SortFunc(plan.Open, func(a, b Run) int { return cmp.Or(a.StartedAt.Compare(b.StartedAt), strings.Compare(a.ID, b.ID)) })
 	plan.RunsInWindow = len(inWindow)
 
@@ -215,21 +151,22 @@ func Compute(q queue.Queue, events []event.Event, s Settings, now time.Time) (Pl
 	next := -1
 	for i, e := range q.Waiting {
 		it := Item{Entry: e, Position: i + 1}
-		h := heads[headKey(e.Repo, e.PR, e.Head)]
+		h := heads[queue.HeadKey(e.Repo, e.PR, e.Head)]
 		if h == nil {
-			h = &headStats{}
+			h = &queue.HeadRuns{}
 		}
-		it.Attempts, it.Failures = h.attempts, h.failures
+		it.Attempts, it.Failures = h.Attempts, h.Failures
 		switch {
 		case slices.ContainsFunc(plan.Open, func(r Run) bool { return strings.EqualFold(r.Repo, e.Repo) && r.PR == e.PR }):
 			it.State = Reviewing
 		case e.Head == "":
 			it.State = NoHead
-		case !h.reviewedAt.IsZero():
-			it.State, it.ReviewedAt = Reviewed, h.reviewedAt
-		case h.terminal || h.failures >= MaxFailures || h.attempts >= MaxAttempts:
+		case !h.ReviewedAt.IsZero():
+			it.State, it.ReviewedAt = Reviewed, h.ReviewedAt
+		case h.Failed():
 			it.State = Failed
-		case now.Before(e.LastPush.Add(s.Quiet)):
+		case e.Asked.IsZero() && now.Before(e.LastPush.Add(s.Quiet)):
+			// An asked pull request is reviewed now: someone asked.
 			it.State, it.QuietUntil = QuietPeriod, e.LastPush.Add(s.Quiet)
 		case s.Budget.Count == 0:
 			it.State = Off
@@ -248,11 +185,6 @@ func Compute(q queue.Queue, events []event.Event, s Settings, now time.Time) (Pl
 	return plan, nil
 }
 
-// headKey identifies a head of a pull request: one commit can head two.
-func headKey(repo string, pr int, head string) string {
-	return fmt.Sprintf("%s#%d@%s", strings.ToLower(repo), pr, head)
-}
-
 // Job is what a reviewer reviews.
 type Job struct {
 	RunID     string // proposed; Prepare may change it
@@ -260,6 +192,9 @@ type Job struct {
 	PR        int
 	Head      string
 	StartedAt time.Time // the run's start, to the second
+	// Asked says someone asked for this review (docs/asks.md): a draft is
+	// reviewed too.
+	Asked bool
 }
 
 // PrepareStatus is what Prepare found.
@@ -366,6 +301,7 @@ func Load(ctx context.Context, j *journal.Journal, rules queue.Rules, me string,
 	if err != nil {
 		return Plan{}, err
 	}
+	rules.Reviewer = s.Reviewer
 	q, err := queue.Build(evs, rules, me, now)
 	if err != nil {
 		return Plan{}, err
@@ -435,7 +371,8 @@ func (s *Scheduler) Tick(ctx context.Context, rules queue.Rules, me string) (Res
 			return res, nil
 		}
 		at := s.now().UTC().Truncate(time.Second)
-		job := Job{RunID: s.newID(it.Repo, it.PR, it.Head, at), Repo: it.Repo, PR: it.PR, Head: it.Head, StartedAt: at}
+		job := Job{RunID: s.newID(it.Repo, it.PR, it.Head, at), Repo: it.Repo, PR: it.PR, Head: it.Head, StartedAt: at,
+			Asked: !it.Asked.IsZero()}
 		p := s.reviewer.Prepare(ctx, job)
 		if p.RunID != "" {
 			job.RunID = p.RunID
@@ -498,7 +435,7 @@ func (s *Scheduler) start(ctx context.Context, it Item, plan Plan, me string, jo
 	decision := &event.RunDecision{
 		Attempt: it.Attempts + 1, Position: it.Position, LastActivity: it.LastActivity, LastPush: it.LastPush,
 		Quiet: s.settings.Quiet.String(), ReviewCount: s.settings.Budget.Count, IntervalStart: plan.WindowStart,
-		RunsBefore: plan.RunsInWindow,
+		RunsBefore: plan.RunsInWindow, Asked: it.Asked,
 	}
 	if s.settings.Budget.Count > 0 {
 		decision.ReviewInterval = s.settings.Budget.Interval.String()

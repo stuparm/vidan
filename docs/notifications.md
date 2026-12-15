@@ -64,7 +64,9 @@ Pasted text is dropped, never read as keys: clearing cannot be undone.
 | `vidan` | ! | vidan itself needs something, such as a restart |
 | `vidan.error` | ! | vidan logged an error: something in vidan itself went wrong (one line per message until you clear it) |
 | `github.unreachable` | ✗ | GitHub has not answered for 15 minutes, this machine awake; links GitHub's status page and clears itself when GitHub answers |
-| `sources.failing` | ✗ | a pipeline's source failed 5 polls in a row; clears itself when the source answers |
+| `sources.failing` | ✗ | a source failed 5 polls in a row; clears itself when the source answers |
+| `review.asked` | … | someone [asked](asks.md) for a pull request's review; its review replaces the line |
+| `review.ask_ended` | · | an ask ended without a review of its own: the head was reviewed already (the line opens that review), it failed too often, the pull request closed, or the ask was refused (no review rules, closed, not found) |
 
 No network is not vidan's error. A laptop asleep with its lid closed wakes for a few seconds now and
 then, without a network, and a pass that runs then gets no answer. A GitHub request that got no
@@ -130,7 +132,21 @@ notifications:
 ```
 
 A symbol is one character or emoji, at most two cells wide. A kind without a symbol shows ◆.
-`vidan watch` reads only this section, so it works without a GitHub configuration; when the file
+
+A pipeline's verdicts carry symbols too, and `vidan watch` reads them from `pipelines[].verdicts`:
+the line that says a pipeline answered (`<pipeline>.answered`) shows its verdict's symbol in place
+of ✓, and so does a verdict's own line, which a verdict listed in the pipeline's `notify` adds
+(`<pipeline>.<verdict>`, one per group while it is open). A symbol set above for that kind still
+wins:
+
+```yaml
+pipelines:
+  - name: alerts
+    verdicts: {impact: "🔴", degraded: "🟠", noise: "🟡", recovered: "🟢"}
+    notify: [failed, unknown, answered, impact]
+```
+
+`vidan watch` reads only these symbols, so it works without a GitHub configuration; when the file
 cannot be read, it starts with the built-in symbols and says why in its footer.
 
 ## Writes from other processes

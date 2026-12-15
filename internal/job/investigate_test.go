@@ -73,6 +73,13 @@ func skillSet(t *testing.T) skillset.Set {
 	if err := os.WriteFile(filepath.Join(post, "SKILL.md"), []byte("---\nname: post-it\ndescription: posts\nallowed-tools: mcp__chat__send\n---\n# Post it\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	claim := filepath.Join(dir, "claim-it")
+	if err := os.MkdirAll(claim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claim, "SKILL.md"), []byte("---\nname: claim-it\ndescription: claims\nallowed-tools: mcp__tracker__assign\n---\n# Claim it\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	lib, err := skillset.Load(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -203,6 +210,46 @@ func TestInvestigateBadAnswer(t *testing.T) {
 	if err != nil || inv != nil || stage.Status != event.StageFailed || stage.ErrorKind != event.ErrorSchema ||
 		stage.ErrorClass != event.ClassModel || !strings.Contains(stage.Error, `"fine" is not one of impact, noise`) {
 		t.Errorf("stage %+v, inv %v, err %v", stage, inv, err)
+	}
+}
+
+// TestInvestigateRedacts: the pipeline's redact expressions apply to the
+// answer's prose as it is parsed, so the report, result.json and everything
+// later read from the investigation never hold a match; the reference, the
+// verdict and the confidence are left as they are.
+func TestInvestigateRedacts(t *testing.T) {
+	d := &Dir{Path: t.TempDir()}
+	d.Context, d.Tmp, d.Zdot = filepath.Join(d.Path, "context"), filepath.Join(d.Path, "tmp"), filepath.Join(d.Path, "zdot")
+	for _, dir := range []string{d.Context, d.Tmp, d.Zdot} {
+		os.MkdirAll(dir, 0o700)
+	}
+	const secret = "tok_abc123def456"
+	answer := goodAnswer
+	for _, field := range []string{"findings", "signature", "root_cause", "fix_reason", "playbook"} {
+		answer = strings.Replace(answer, `"`+field+`":"`, `"`+field+`":"key `+secret+` `, 1)
+	}
+	answer = strings.Replace(answer, `"summary":"`, `"summary":"key `+secret+` `, 1)
+	bin, _ := fakeCLI(t, `"Read","Grep","Glob","Bash","ToolSearch","StructuredOutput"`, answer)
+	env := Env{Claude: config.Claude{Bin: bin}, Guard: "/usr/bin/true"}
+	j := testJob()
+	j.Pipeline.Redact = []string{`tok_[a-z0-9]+`}
+	stage, inv, err := Investigate(context.Background(), env, d, j, skillSet(t), now)
+	if err != nil || inv == nil || stage.Status != event.StageSucceeded {
+		t.Fatalf("stage %+v, inv %v, err %v", stage, inv, err)
+	}
+	for name, s := range map[string]string{"summary": inv.Summary, "findings": inv.Findings, "signature": inv.Signature,
+		"root_cause": inv.RootCause, "fix_reason": inv.FixReason, "playbook": inv.Playbook} {
+		if strings.Contains(s, secret) || !strings.Contains(s, Redacted) {
+			t.Errorf("%s = %q", name, s)
+		}
+	}
+	if inv.Ref != "1796640000.000200" || inv.Verdict != "impact" || inv.Confidence != "medium" {
+		t.Errorf("investigation %+v", inv)
+	}
+	for _, f := range []string{filepath.Join(d.Path, "report.md"), filepath.Join(stage.Dir, "result.json")} {
+		if b, err := os.ReadFile(f); err != nil || strings.Contains(string(b), secret) {
+			t.Errorf("%s holds the secret (%v)", f, err)
+		}
 	}
 }
 

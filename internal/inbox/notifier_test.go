@@ -241,3 +241,57 @@ func TestReviewTitle(t *testing.T) {
 		t.Errorf("url %q", got)
 	}
 }
+
+// TestNotifierAsks: a review of the pull request replaces the note of an ask
+// that waits for it; a close after the ask ends it with a note; a close from
+// before the ask, recorded after it, ends nothing.
+func TestNotifierAsks(t *testing.T) {
+	ctx := context.Background()
+	j, _ := openJournal(t)
+	if err := StartCursor(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	n := &Notifier{Journal: j}
+	ask := func(pr int) {
+		t.Helper()
+		if _, _, err := Add(ctx, j, Notification{Kind: KindReviewAsked, Title: fmt.Sprintf("asked: PR %d", pr),
+			Repo: "acme/api", PR: pr, Key: fmt.Sprintf("ask%d", pr)}, Engine, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closed := func(pr int, when time.Time) {
+		t.Helper()
+		if _, err := j.Append(ctx, event.Event{DedupKey: fmt.Sprintf("closed%d-%d", pr, when.Unix()), Type: event.TypeClosed, SchemaVersion: 1,
+			OccurredAt: when, Subject: event.Subject{Repo: "acme/api", PR: pr}, Source: event.SourceGitHub, Actor: "alice",
+			Agent: event.AgentHuman, Data: []byte("{}")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask(7)
+	ask(8)
+	ask(9)
+	record(t, j, run{id: "r7", source: event.SourceEngine, status: event.RunSucceeded}) // acme/api#7
+	closed(8, at.Add(time.Hour))
+	closed(9, at.Add(-time.Hour))
+	pass(t, n)
+
+	items, err := Load(ctx, j, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[int]string{}
+	for _, it := range items {
+		got[it.PR] += it.Kind + ":" + it.Title + ";"
+	}
+	if !strings.HasPrefix(got[7], KindReviewDone+":") || strings.Count(got[7], ";") != 1 {
+		t.Errorf("#7 = %q, want only its review", got[7])
+	}
+	for pr, w := range map[int]string{
+		8: KindAskEnded + ":asked: PR 8 · closed before its review;",
+		9: KindReviewAsked + ":asked: PR 9;",
+	} {
+		if got[pr] != w {
+			t.Errorf("#%d = %q, want %q", pr, got[pr], w)
+		}
+	}
+}

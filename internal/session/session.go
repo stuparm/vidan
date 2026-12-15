@@ -338,10 +338,13 @@ func audit(log string, tr claude.ToolResult) error {
 	return nil
 }
 
-// checkInit refuses a session with tools beyond allowed, any MCP server of
-// its own (the account's connectors never show here), any skill or slash
-// command, another permission mode, or a CLI version other than the one
-// checked before the run.
+// checkInit refuses a session with tools beyond allowed, any MCP server
+// other than the account's claude.ai connectors, any skill or slash command,
+// another permission mode, or a CLI version other than the one checked
+// before the run. The connectors load in the background, all of them
+// together, and the init line lists them when they were there first: what
+// a session may call of them is still only its allowed tools, and the guard
+// decides each call.
 func checkInit(version string, allowed []string) func(claude.Init) error {
 	allowed = slices.Clone(allowed)
 	return func(i claude.Init) error {
@@ -351,8 +354,10 @@ func checkInit(version string, allowed []string) func(claude.Init) error {
 				errs = append(errs, fmt.Errorf("tool %s", t))
 			}
 		}
-		if len(i.MCPServers) > 0 {
-			errs = append(errs, fmt.Errorf("%d MCP server(s)", len(i.MCPServers)))
+		for _, raw := range i.MCPServers {
+			if name, ok := connector(raw); !ok {
+				errs = append(errs, fmt.Errorf("MCP server %s", name))
+			}
 		}
 		if len(i.Skills) > 0 || len(i.SlashCommands) > 0 {
 			errs = append(errs, fmt.Errorf("%d skill(s) and %d slash command(s)", len(i.Skills), len(i.SlashCommands)))
@@ -368,6 +373,22 @@ func checkInit(version string, allowed []string) func(claude.Init) error {
 		}
 		return nil
 	}
+}
+
+// connectorPrefix starts the name of each of the account's claude.ai
+// connectors in the init line, such as "claude.ai Chat".
+const connectorPrefix = "claude.ai "
+
+// connector returns the name of an init line's MCP server, and whether it is
+// one of the account's connectors.
+func connector(raw json.RawMessage) (string, bool) {
+	var s struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(raw, &s) != nil || s.Name == "" {
+		return strconv.Quote(string(raw)), false
+	}
+	return strconv.Quote(s.Name), strings.HasPrefix(s.Name, connectorPrefix) && len(s.Name) > len(connectorPrefix)
 }
 
 // Progress prints one line per tool call to w, with paths relative to the

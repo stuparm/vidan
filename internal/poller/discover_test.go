@@ -387,3 +387,43 @@ func TestRepositoryNamesIgnoreCase(t *testing.T) {
 		t.Errorf("tracked %+v, want acme/api#7 tracked as part of Acme/Api", tracked)
 	}
 }
+
+// TestEnsure: an asked pull request no query finds is discovered (query
+// "asked") and tracked, once; its repository is spelled as GitHub spells it;
+// an unwatched repository is refused.
+func TestEnsure(t *testing.T) {
+	gh := &fakeGitHub{}
+	p, j := newPoller(t, gh)
+	ctx := context.Background()
+
+	pr, subject, err := p.Ensure(ctx, "ACME/api", 7, "asked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subject != (event.Subject{Repo: "ACME/api", PR: 7}) || pr.Head.SHA != "head1" {
+		t.Fatalf("Ensure = %+v %+v", subject, pr)
+	}
+	evs := events(t, j)
+	if len(evs) != 1 || evs[0].Type != event.TypePRDiscovered {
+		t.Fatalf("events = %+v, want one pr.discovered", evs)
+	}
+	var d event.PRDiscovered
+	if err := json.Unmarshal(evs[0].Data, &d); err != nil || d.Query != "asked" || d.HeadSHA != "head1" {
+		t.Errorf("pr.discovered = %+v (%v)", d, err)
+	}
+	if _, tracked, err := p.tracking(ctx, subject); err != nil || !tracked {
+		t.Errorf("tracked = %v (%v), want a tracking cursor", tracked, err)
+	}
+
+	// Again: GitHub is read (the head may have moved), nothing is recorded.
+	if _, _, err := p.Ensure(ctx, "ACME/api", 7, "asked"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(events(t, j)); n != 1 || gh.pulls["ACME/api#7"] != 2 {
+		t.Errorf("after a second Ensure: %d events, %d reads; want 1 and 2", n, gh.pulls["ACME/api#7"])
+	}
+
+	if _, _, err := p.Ensure(ctx, "acme/other", 1, "asked"); err == nil {
+		t.Error("Ensure of an unwatched repository succeeded")
+	}
+}

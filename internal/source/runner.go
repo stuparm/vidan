@@ -78,6 +78,9 @@ type Runner struct {
 	Log      *slog.Logger
 	// Now replaces time.Now, for tests.
 	Now func() time.Time
+	// Ask answers a poll; nil runs the source's command (package Ask). A
+	// session source's is set by the daemon, which runs sessions.
+	Ask func(ctx context.Context, src config.Source, req Request) (Answer, string, error)
 	// Decide, when set, adds events and cursors to the batch of a successful
 	// poll, such as a pipeline's decisions on the items the poll records.
 	// r.Events are the item events about to be written with them. An error
@@ -99,20 +102,30 @@ type Runner struct {
 	latest     []Item
 	latestAt   time.Time
 	latestSeen bool
+	// latestPresent are the keys of the items present after the last poll
+	// (State.PresentKeys): what it reported, dropped although there, or missed
+	// too few times to be gone.
+	latestPresent map[string]bool
 }
 
 // Run polls the source every Source.Every until ctx ends; after a failed
 // poll, it waits Backoff instead.
+//
+// Outside the source's Days and Hours it does not poll: it looks again every
+// Every, on the wall clock, since a timer stops while the machine sleeps.
 func (r *Runner) Run(ctx context.Context) {
 	for {
 		start := time.Now()
-		_, err := r.Poll(ctx)
+		var err error
+		if r.Source.Polls(r.now()) {
+			_, err = r.Poll(ctx)
+		}
 		if ctx.Err() != nil {
 			return
 		}
 		wait := time.Duration(r.Source.Every) - time.Since(start)
 		if err != nil {
-			wait = Backoff(r.fails)
+			wait = r.retry()
 		}
 		t := time.NewTimer(max(wait, 0))
 		select {
@@ -152,7 +165,11 @@ func (r *Runner) Poll(ctx context.Context) (res Result, err error) {
 	}
 	res.PolledAt, res.Previous = r.now().UTC(), prev.PolledAt
 	req := Request{Op: "poll", Protocol: Protocol, Cursor: prev.Cursor, Now: res.PolledAt}
-	res.Answer, res.Stderr, err = Ask(ctx, r.Source, req)
+	ask := r.Ask
+	if ask == nil {
+		ask = Ask
+	}
+	res.Answer, res.Stderr, err = ask(ctx, r.Source, req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return res, ctx.Err()
@@ -208,8 +225,9 @@ func (r *Runner) Poll(ctx context.Context) (res Result, err error) {
 		return res, err
 	}
 
+	present := r.state.PresentKeys()
 	r.mu.Lock()
-	r.latest, r.latestAt, r.latestSeen = res.Answer.Items, res.PolledAt, true
+	r.latest, r.latestAt, r.latestSeen, r.latestPresent = res.Answer.Items, res.PolledAt, true, present
 	r.mu.Unlock()
 	if len(changes.Events) > 0 {
 		var seen, changed, gone int
@@ -227,6 +245,15 @@ func (r *Runner) Poll(ctx context.Context) (res Result, err error) {
 			"seen", seen, "changed", changed, "gone", gone)
 	}
 	return res, nil
+}
+
+// Gone reports whether the item key is gone after the last successful
+// poll, as its item.gone says: one the poll could not read, or missed too
+// few times, is not. Before the first poll nothing is gone.
+func (r *Runner) Gone(key string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.latestSeen && !r.latestPresent[key]
 }
 
 // Latest returns the items of the last successful poll, with their data,
@@ -310,7 +337,7 @@ func (r *Runner) failed(ctx context.Context, err error, stderr string) {
 	if r.fails == 1 {
 		r.firstFail = now.UTC()
 	}
-	r.log().Warn("source poll failed", "source", r.Name, "fails", r.fails, "retry_in", Backoff(r.fails).String(),
+	r.log().Warn("source poll failed", "source", r.Name, "fails", r.fails, "retry_in", r.retry().String(),
 		"err", err, "stderr", stderr)
 	if r.fails != FailingAfter || r.noteID != "" {
 		return
@@ -320,7 +347,7 @@ func (r *Runner) failed(ctx context.Context, err error, stderr string) {
 		body += "\n\nWhat the source wrote to stderr:\n" + s
 	}
 	body += fmt.Sprintf("\n\n%d polls in a row failed. vidan keeps polling, at most %s apart, and clears this note when the source answers again.",
-		FailingAfter, maxBackoff)
+		FailingAfter, r.longestRetry())
 	n := inbox.Notification{
 		Kind:  inbox.KindSourcesFailing,
 		Title: fmt.Sprintf("source %s is failing: %s", r.Name, err),
@@ -337,10 +364,28 @@ func (r *Runner) failed(ctx context.Context, err error, stderr string) {
 	r.noteID = id
 }
 
+// retry is how long to wait after the r.fails-th failed poll in a row: the
+// Backoff, but never less than Every for a session source, whose every poll
+// is a paid session.
+func (r *Runner) retry() time.Duration {
+	if r.Source.Session != nil {
+		return max(Backoff(r.fails), time.Duration(r.Source.Every))
+	}
+	return Backoff(r.fails)
+}
+
+// longestRetry is the longest wait between two polls of a failing source.
+func (r *Runner) longestRetry() time.Duration {
+	if r.Source.Session != nil {
+		return max(maxBackoff, time.Duration(r.Source.Every))
+	}
+	return maxBackoff
+}
+
 // awakeGap is the longest time between two failed polls of an awake
-// daemon: the longest backoff, a poll that runs to its timeout, and a margin.
+// daemon: the longest retry, a poll that runs to its timeout, and a margin.
 func (r *Runner) awakeGap() time.Duration {
-	return maxBackoff + time.Duration(r.Source.Timeout) + 2*time.Minute
+	return r.longestRetry() + time.Duration(r.Source.Timeout) + 2*time.Minute
 }
 
 // recovered ends a run of failures and dismisses its notification.

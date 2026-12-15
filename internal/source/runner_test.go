@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stuparm/vidan/internal/config"
 	"github.com/stuparm/vidan/internal/event"
 	"github.com/stuparm/vidan/internal/inbox"
 	"github.com/stuparm/vidan/internal/journal"
@@ -130,13 +131,19 @@ func TestRunnerPoll(t *testing.T) {
 	if c, _ := cursorOf(t, j); !c.PolledAt.Equal(res2.PolledAt) {
 		t.Errorf("cursor polled at %v, want %v", c.PolledAt, res2.PolledAt)
 	}
-	// b missed twice: gone.
+	// b missed twice: gone, and Gone says so only then.
 	src.answer(raw("a"))
 	if res, _ := r.Poll(ctx); len(res.Events) != 0 {
 		t.Errorf("one miss wrote %s", types(res.Events))
 	}
+	if r.Gone("b") || r.Gone("a") {
+		t.Errorf("gone after one miss: a %v, b %v", r.Gone("a"), r.Gone("b"))
+	}
 	if res, _ := r.Poll(ctx); types(res.Events) != "gone" {
 		t.Errorf("two misses wrote %q", types(res.Events))
+	}
+	if !r.Gone("b") || r.Gone("a") {
+		t.Errorf("gone after two misses: a %v, b %v", r.Gone("a"), r.Gone("b"))
 	}
 	items, at, ok := r.Latest()
 	if !ok || len(items) != 1 || items[0].Key != "a" || string(items[0].Data) != `{"k":"a"}` || at.IsZero() {
@@ -396,5 +403,45 @@ func TestBackoff(t *testing.T) {
 		if got := Backoff(fails); got != want {
 			t.Errorf("Backoff(%d) = %s, want %s", fails, got, want)
 		}
+	}
+}
+
+// TestRunOutsideHours: outside its days and hours a source is not polled.
+func TestRunOutsideHours(t *testing.T) {
+	var asked atomic.Int32
+	sunday := time.Date(2026, 12, 13, 12, 0, 0, 0, time.Local)
+	r := &Runner{Name: "asks", Journal: openJournal(t), ItemsDir: t.TempDir(), Now: func() time.Time { return sunday },
+		Source: config.Source{Every: 0, Days: "mon-fri"},
+		Ask: func(context.Context, config.Source, Request) (Answer, string, error) {
+			asked.Add(1)
+			return Answer{Complete: true}, "", nil
+		}}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	r.Run(ctx)
+	if asked.Load() != 0 {
+		t.Errorf("asked %d times on a Sunday", asked.Load())
+	}
+	monday := sunday.Add(24 * time.Hour)
+	r.Now = func() time.Time { return monday }
+	if _, err := r.Poll(context.Background()); err != nil || asked.Load() != 1 {
+		t.Errorf("Poll through Ask = %v, %d asks; want the runner's Ask used", err, asked.Load())
+	}
+}
+
+// TestRetry: a session source never retries sooner than its Every, and its
+// awake gap allows for that.
+func TestRetry(t *testing.T) {
+	r := &Runner{Source: config.Source{Every: config.Span(3 * time.Minute), Timeout: config.Span(2 * time.Minute)}}
+	r.fails = 1
+	if got := r.retry(); got != Backoff(1) {
+		t.Errorf("exec retry = %s", got)
+	}
+	r.Source.Session = &config.SourceSession{}
+	if got := r.retry(); got != 3*time.Minute {
+		t.Errorf("session retry = %s, want every", got)
+	}
+	if got := r.awakeGap(); got != 7*time.Minute {
+		t.Errorf("session awake gap = %s, want every + timeout + 2m", got)
 	}
 }

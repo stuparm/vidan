@@ -25,7 +25,10 @@ type FixHandover struct {
 	Thread    string    // the thread it replied in (thread mode); empty: a new message
 	AlertLink string
 	N         int // the job's next event
-	learn     func(prState string)
+	// Skip, when set, is why the fix runs no session (its triage's
+	// confidence was low): only its line is posted, saying so.
+	Skip  string
+	learn func(prState string)
 }
 
 // FixGate says whether a triage gets a fix run: the pipeline fixes, it
@@ -58,7 +61,12 @@ func (r *Runner) RunFixLine(ctx context.Context, h *FixHandover) FixOutcome {
 		return FixOutcome{Status: FixFailed, Reason: err.Error()}
 	}
 	n++
+	taken := j.taken()
 	switch {
+	case taken != "":
+		out.Status, out.Reason = FixSkipped, "the item is taken: "+taken
+	case h.Skip != "":
+		out.Status, out.Reason = FixSkipped, h.Skip
 	case err != nil:
 		out.Status, out.Reason = FixFailed, err.Error()
 	case r.GitHub == nil:
@@ -71,8 +79,17 @@ func (r *Runner) RunFixLine(ctx context.Context, h *FixHandover) FixOutcome {
 	// publishes: a shadow (publish off) posts nothing there, and says what
 	// came of it in vidan watch instead.
 	publish := f.Publish == "on"
+	if taken == "" {
+		taken = j.taken() // again, right before the line is written
+	}
 	if ctx.Err() != nil && out.Status != FixPushed {
 		out.Status, out.Reason = event.FixAbandoned, "the daemon stopped while the fix ran"
+	} else if taken != "" {
+		why := "the fix line was not posted: the item is taken: " + taken
+		if out.Reason == "the item is taken: "+taken {
+			why = "the fix line was not posted" // the reason says why already
+		}
+		out.Reason = joinReason(out.Reason, why)
 	} else if ctx.Err() == nil && out.Status != "" && publish {
 		var err error
 		n, line, err = r.DeliverFixLine(ctx, j, h.Dir, out, h.Report, h.Thread, n)
@@ -91,8 +108,8 @@ func (r *Runner) RunFixLine(ctx context.Context, h *FixHandover) FixOutcome {
 	if h.learn != nil {
 		h.learn(prState(out))
 	}
-	if out.Status == FixPushed || (!publish && out.Status != event.FixAbandoned) {
-		logErr("its notification was not added", r.notifyFix(ctx, j, h, out))
+	if out.Status != event.FixAbandoned {
+		logErr("its notification was not added", r.notifyFix(ctx, j, h, out, line))
 	}
 	return out
 }
@@ -139,11 +156,12 @@ func prState(out FixOutcome) string {
 	return out.Status
 }
 
-// notifyFix adds the pipeline's fix line to the inbox: for a pushed fix (a
-// person opens the pull request), and in a shadow for every fix (what it
-// would have posted). Never for an on-demand job, nor unless the pipeline's
-// notify lists fix.
-func (r *Runner) notifyFix(ctx context.Context, j Job, h *FixHandover, out FixOutcome) error {
+// notifyFix adds the pipeline's fix line to the inbox for every fix that
+// ended: a pushed fix (a person opens the pull request), the pull request
+// the item has, or no fix and why, with what came of the line posted; in a
+// shadow, what it would have posted. Never for an on-demand job, nor unless
+// the pipeline's notify lists fix.
+func (r *Runner) notifyFix(ctx context.Context, j Job, h *FixHandover, out FixOutcome, line Delivered) error {
 	if r.Producer.Source != inbox.Engine.Source {
 		return nil
 	}
@@ -156,25 +174,55 @@ func (r *Runner) notifyFix(ctx context.Context, j Job, h *FixHandover, out FixOu
 	}
 	if out.Status == FixPushed {
 		return r.addNote(ctx, j, NotifyFix, fmt.Sprintf("%s: a fix is pushed · %s", j.Group, out.Title),
-			fmt.Sprintf("Branch %s. Open the pull request: %s", out.Branch, out.URL), out.URL, false)
+			fmt.Sprintf("Branch %s. Open the pull request: %s", out.Branch, out.URL), out.URL, "", false)
+	}
+	if j.Pipeline.Fix.Publish == "on" {
+		title := fmt.Sprintf("%s: no fix PR · %s", j.Group, FixLineReason(out))
+		if out.Status == FixExists {
+			title = fmt.Sprintf("%s: it has a PR · #%d %s", j.Group, out.Number, out.Title)
+		}
+		posted := "The line was posted: " + line.URL
+		if line.Status != event.DeliveryPosted {
+			posted = "The line was not posted."
+		}
+		url := out.URL
+		if url == "" {
+			url = line.URL
+		}
+		return r.addNote(ctx, j, NotifyFix, title, fmt.Sprintf("%s\n\nDetail: %s\nRun: %s", posted, out.Reason, h.Dir.Path), url, "", false)
 	}
 	what := out.Title
 	if what == "" {
 		what = out.Reason
 	}
 	body := fmt.Sprintf("Publish is off: nothing was posted or pushed.\nWould post: %s\n\nRun: %s", FixLineText(*j.Pipeline.Fix, out), h.Dir.Path)
-	return r.addNote(ctx, j, NotifyFix, fmt.Sprintf("%s: fix %s (shadow) · %s", j.Group, out.Status, what), body, out.URL, false)
+	return r.addNote(ctx, j, NotifyFix, fmt.Sprintf("%s: fix %s (shadow) · %s", j.Group, out.Status, what), body, out.URL, "", false)
 }
 
 // DropFix ends a fix that will not run (the lane is busy, or the daemon is
 // stopping before it started): fix.finished as skipped, the knowledge's
-// history line, and the directory removed.
-func (r *Runner) DropFix(ctx context.Context, h *FixHandover, reason string) {
+// history line, and the directory removed. With post, a fix that publishes
+// first posts its line saying why, unless the item is taken.
+func (r *Runner) DropFix(ctx context.Context, h *FixHandover, reason string, post bool) {
 	defer h.Dir.Cleanup(context.WithoutCancel(ctx))
-	j := h.Job
-	_ = r.write(context.WithoutCancel(ctx), event.TypeFixFinished, j.ID, h.N, event.FixFinished{
-		N: h.N, Pipeline: j.Pipeline.Name, Group: j.Group, Status: FixSkipped, Reason: reason, Repo: j.Pipeline.Fix.Repo,
+	j, n := h.Job, h.N
+	out := FixOutcome{Status: FixSkipped, Reason: reason}
+	var line Delivered
+	if post && ctx.Err() == nil && j.Pipeline.Fix.Publish == "on" && j.taken() == "" {
+		var err error
+		if n, line, err = r.DeliverFixLine(ctx, j, h.Dir, out, h.Report, h.Thread, n); err != nil {
+			r.progress("job %s: the fix line was not posted: %v", j.ID, err)
+		}
+	}
+	_ = r.write(context.WithoutCancel(ctx), event.TypeFixFinished, j.ID, n, event.FixFinished{
+		N: n, Pipeline: j.Pipeline.Name, Group: j.Group, Status: FixSkipped, Reason: reason, Repo: j.Pipeline.Fix.Repo,
+		Line: line.Status, LineURL: line.URL,
 	})
+	if post && line.Status != "" {
+		if err := r.notifyFix(ctx, j, h, out, line); err != nil {
+			r.progress("job %s: its notification was not added: %v", j.ID, err)
+		}
+	}
 	if h.learn != nil {
 		h.learn("skipped")
 	}

@@ -32,6 +32,9 @@ var (
 //   - outside code, a link (Markdown, bare, www., mailto:) is kept only when
 //     it is https to one of linkHosts, by its parsed host, without a user;
 //     any other is put in code, where no client links or previews it;
+//   - outside code, a mention (@name, after a space or punctuation, so not
+//     an address) is put in code: where the text lands may be a tracker
+//     that notifies anyone named so;
 //   - the text is cut to max characters, saying so.
 func Chat(text string, linkHosts []string, max int) string {
 	text = normalize(text)
@@ -57,8 +60,18 @@ func Chat(text string, linkHosts []string, max int) string {
 		}
 		return s[1] + inner
 	})
-	text = outsideCode(text, func(s string) string { return links(s, linkHosts) })
+	text = outsideCode(text, func(s string) string { return links(s, linkHosts) }) // and mentions
 	return cutRunes(text, max)
+}
+
+// bareMention is @name at the start or after a character that cannot end a
+// word or a backtick (so neither an address nor code); after another @ too,
+// since @@name mentions name.
+var bareMention = regexp.MustCompile("(^|[^\\w`])@([A-Za-z0-9_](?:[\\w.-]*[A-Za-z0-9_])?)")
+
+// mentions puts every bare mention in s in code.
+func mentions(s string) string {
+	return bareMention.ReplaceAllString(s, "${1}`@${2}`")
 }
 
 // normalize drops control (but line breaks) and formatting characters,
@@ -109,7 +122,9 @@ func outsideCode(s string, f func(string) string) string {
 	return b.String()
 }
 
-// links keeps the links to linkHosts and puts every other in code.
+// links keeps the links to linkHosts and puts every other in code, then
+// puts the mentions in code: in the text and in a link's label, never in a
+// link itself (a kept URL may hold an @).
 func links(s string, linkHosts []string) string {
 	var kept []string
 	keep := func(text string) string {
@@ -119,9 +134,9 @@ func links(s string, linkHosts []string) string {
 	s = mdLink.ReplaceAllStringFunc(s, func(m string) string {
 		sub := mdLink.FindStringSubmatch(m)
 		if allowed(sub[2], linkHosts) {
-			return keep("[" + sub[1] + "](" + sub[2] + ")")
+			return keep("[" + mentions(sub[1]) + "](" + sub[2] + ")")
 		}
-		return keep(sub[1] + " (`" + sub[2] + "`)")
+		return keep(mentions(sub[1]) + " (`" + sub[2] + "`)")
 	})
 	s = bareLink.ReplaceAllStringFunc(s, func(m string) string {
 		trail := ""
@@ -134,6 +149,7 @@ func links(s string, linkHosts []string) string {
 		}
 		return keep("`"+m+"`") + trail
 	})
+	s = mentions(s)
 	for i := len(kept); i >= 1; i-- {
 		s = strings.Replace(s, "\x00"+strings.Repeat("\x01", i)+"\x00", kept[i-1], 1)
 	}

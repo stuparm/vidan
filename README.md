@@ -218,6 +218,7 @@ The roadmap is drawn from [docs/roadmap.yaml](docs/roadmap.yaml).
 
 - [Discovery](docs/discovery.md) and [tracking](docs/tracking.md): how pull requests are found and followed
 - [The review queue](docs/queue.md): who waits, in which order, and why
+- [Review asks](docs/asks.md): ask for a review with a reaction, read by a command or a session
 - [Reviews](docs/reviews.md): the budget, a run, the guard, what is recorded
 - [Skills](docs/skills.md): the format, the configuration, tools
 - [Notifications](docs/notifications.md): the inbox, `vidan watch`, and `vidan notify` for other tools

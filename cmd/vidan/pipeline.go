@@ -91,7 +91,7 @@ func runPipelineRun(ctx context.Context, args []string, out io.Writer) error {
 			return fmt.Errorf("%s: %w", *itemFile, err)
 		}
 	} else {
-		if answer, _, err = source.Ask(ctx, cfg.Sources[p.Source], source.Request{Op: "poll", Protocol: source.Protocol, Now: time.Now().UTC()}); err != nil {
+		if answer, _, err = askOnce(ctx, cfg, p.Source, source.Request{Op: "poll", Protocol: source.Protocol, Now: time.Now().UTC()}); err != nil {
 			return fmt.Errorf("source %s: %w", p.Source, err)
 		}
 	}

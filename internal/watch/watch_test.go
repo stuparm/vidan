@@ -118,6 +118,29 @@ func TestSymbols(t *testing.T) {
 	}
 }
 
+// TestVerdictSymbols: a pipeline's answered line, and a verdict's own line,
+// show the verdict's symbol from the pipeline's verdicts; without one the
+// kind's symbol stays, and a symbol configured for the kind wins.
+func TestVerdictSymbols(t *testing.T) {
+	m := model(5, 40, 7)
+	m.Verdicts = Verdicts{"core": {"impact": "R", "noise": "🟢"}, "tickets": {"bug": "B"}}
+	m.Symbols = Symbols{"tickets.answered": "👀"}
+	set := func(i int, kind, pipeline, verdict string) {
+		m.Items[i].Kind, m.Items[i].Pipeline, m.Items[i].Verdict = kind, pipeline, verdict
+	}
+	set(0, "core.answered", "core", "impact")
+	set(1, "core.noise", "core", "noise")
+	set(2, "core.answered", "core", "unlisted")
+	set(3, "other.answered", "other", "impact")
+	set(4, "tickets.answered", "tickets", "bug")
+	got := text(m.Draw())
+	for i, want := range []string{"R ", "🟢", "✓ ", "✓ ", "👀"} {
+		if !strings.HasPrefix(got[i+1], "  "+want) {
+			t.Errorf("line %d: %q, want the symbol %q", i, got[i+1], want)
+		}
+	}
+}
+
 func TestMoveAndScroll(t *testing.T) {
 	m := model(10, 40, 5) // three rows of items
 	for range 4 {

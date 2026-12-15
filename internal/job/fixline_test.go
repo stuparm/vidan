@@ -31,8 +31,11 @@ func TestFixLineText(t *testing.T) {
 		{FixOutcome{Status: FixExists, Number: 27, Title: "fix: b", URL: "https://github.com/acme/api/pull/27"}, "🛠️ This alert already has a PR: [#27 fix: b](https://github.com/acme/api/pull/27)"},
 		{FixOutcome{Status: FixWouldPublish, Title: "fix: c", Branch: "api-down-1"}, "🔧 Fix ready, not pushed (publish is off): fix: c · branch `api-down-1`"},
 		{FixOutcome{Status: FixSkipped, Reason: "the rule is right:\n  nothing to change"}, "🛠️ No fix PR: the rule is right: nothing to change"},
-		{FixOutcome{Status: FixHeld, Reason: "it waits for a person: go.mod matches go.mod"}, "🛠️ No fix PR: it waits for a person: go.mod matches go.mod"},
-		{FixOutcome{Status: FixFailed, Reason: strings.Repeat("x", 500)}, "🛠️ No fix PR: " + strings.Repeat("x", 400) + "…"},
+		// Only a skip's reason (the fix session's, or vidan's own) is posted;
+		// a hold or a failure posts a fixed phrase, never the detail.
+		{FixOutcome{Status: FixHeld, Reason: "it waits for a person: go.mod matches go.mod"}, "🛠️ No fix PR: " + heldLine},
+		{FixOutcome{Status: FixFailed, Reason: "the fix could not run: exec: /home/me/run/bin: no such file"}, "🛠️ No fix PR: " + failedLine},
+		{FixOutcome{Status: FixSkipped, Reason: strings.Repeat("x", 500)}, "🛠️ No fix PR: " + strings.Repeat("x", 400) + "…"},
 	} {
 		if got := FixLineText(f, tt.out); got != tt.want {
 			t.Errorf("%s: %q, want %q", tt.out.Status, got, tt.want)

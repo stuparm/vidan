@@ -665,3 +665,43 @@ func TestTickIgnoresPipelineEvents(t *testing.T) {
 		t.Errorf("tick = %+v; want nothing abandoned (an open job is not a run) and #1 reviewed", res)
 	}
 }
+
+// TestTickAsked: an ask makes a pull request of an author who is not listed
+// wait; it is reviewed at once (no quiet period), the job says it was asked,
+// the run's decision records when, and its success answers the ask.
+func TestTickAsked(t *testing.T) {
+	var jobs []Job
+	f := newFixture(t, Budget{Count: 5, Interval: 24 * time.Hour}, &fakeReviewer{prepare: func(_ context.Context, job Job) Prepared {
+		jobs = append(jobs, job)
+		return Prepared{Status: CanRun}
+	}})
+	f.rules.Authors, f.rules.OwnPRs = []string{"me"}, true
+	f.pr(1, "a", 59) // alice's, pushed a minute ago
+	if res := f.tick(); res.Run != nil || len(res.Plan.Items) != 0 {
+		t.Fatalf("before the ask: tick = %+v, want nothing waiting", res)
+	}
+
+	d, _ := json.Marshal(event.ReviewAsked{Source: "asks", Key: "m1", HeadSHA: "a"})
+	if _, err := f.j.Append(context.Background(), event.Event{DedupKey: "ask1", Type: event.TypeReviewAsked, SchemaVersion: 1,
+		OccurredAt: at(60), Subject: event.Subject{Repo: "acme/api", PR: 1}, Source: event.SourceEngine, Actor: "vidan",
+		Agent: event.AgentVidan, Data: d}); err != nil {
+		t.Fatal(err)
+	}
+	res := f.tick()
+	if res.Run == nil || res.Run.PR != 1 || res.Status != event.RunSucceeded || len(jobs) != 1 || !jobs[0].Asked {
+		t.Fatalf("asked tick = %+v, jobs %+v; want #1 reviewed at once, as asked", res, jobs)
+	}
+	var sp event.RunStarted
+	if err := json.Unmarshal(f.runEvents()[0].Data, &sp); err != nil {
+		t.Fatal(err)
+	}
+	if sp.Decision == nil || !sp.Decision.Asked.Equal(at(60)) {
+		t.Errorf("decision = %+v, want asked at %v", sp.Decision, at(60))
+	}
+
+	f.now = at(120)
+	f.pr(1, "b", 119) // a later push: the ask is answered, alice is not listed
+	if res := f.tick(); res.Run != nil || len(res.Plan.Items) != 0 {
+		t.Fatalf("after the answer: tick = %+v, want nothing waiting", res)
+	}
+}

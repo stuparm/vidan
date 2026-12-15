@@ -60,6 +60,8 @@ type Notification struct {
 
 	// Pipeline and Group say which group of a pipeline's items it is about.
 	Pipeline, Group string
+	// Verdict is the verdict of the investigation it tells of.
+	Verdict string
 }
 
 // Producer says who adds or dismisses: the journal's source, actor and
@@ -142,13 +144,17 @@ func (n Notification) payload() (event.NotificationCreated, error) {
 			errs = append(errs, err)
 		}
 	}
+	if n.Verdict != "" && !event.NotificationName.MatchString(n.Verdict) {
+		errs = append(errs, fmt.Errorf("verdict %q is not lower-case letters, digits, '.', '_' or '-' (at most 40)", n.Verdict))
+	}
 	if n.PR < 0 || (n.PR > 0 && n.Repo == "") {
 		errs = append(errs, fmt.Errorf("pull request %d needs a repository", n.PR))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return event.NotificationCreated{}, fmt.Errorf("notification: %w", err)
 	}
-	return event.NotificationCreated{Kind: kind, Title: title, Body: body, URL: n.URL, From: n.From, Pipeline: n.Pipeline, Group: n.Group}, nil
+	return event.NotificationCreated{Kind: kind, Title: title, Body: body, URL: n.URL, From: n.From, Pipeline: n.Pipeline, Group: n.Group,
+		Verdict: n.Verdict}, nil
 }
 
 // CheckURL accepts an absolute http or https URL with a host.
@@ -213,6 +219,7 @@ type Item struct {
 	RunID string
 
 	Pipeline, Group string
+	Verdict         string
 
 	At     time.Time // when it was added
 	Source event.Source
@@ -257,7 +264,7 @@ func load(ctx context.Context, tx *sql.Tx, all bool) ([]Item, error) {
 			it := &Item{
 				ID: id, Seq: e.Seq, Kind: c.Kind, Title: c.Title, Body: c.Body, URL: c.URL, From: c.From,
 				Repo: e.Subject.Repo, PR: e.Subject.PR, RunID: e.Subject.RunID, Pipeline: c.Pipeline, Group: c.Group,
-				At: e.OccurredAt, Source: e.Source, Actor: e.Actor,
+				Verdict: c.Verdict, At: e.OccurredAt, Source: e.Source, Actor: e.Actor,
 			}
 			byID[id] = it
 			order = append(order, it)

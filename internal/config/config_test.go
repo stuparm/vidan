@@ -768,6 +768,22 @@ notifications:
 	if err != nil || n.Symbols["ticket.answered"] != "👀" || n.Symbols["alert.firing"] != "⚠️" {
 		t.Fatalf("symbols: %+v, %v", n, err)
 	}
+	// The pipelines' verdict symbols come along; one that is not a symbol is
+	// left out here (the full load refuses it), and the rest of the
+	// pipelines section is not validated.
+	n, err = LoadNotifications(writeConfig(t, `
+pipelines:
+  - name: core
+    verdicts: {impact: "R", noise: "🟢", recovered: "far too long"}
+  - name: tickets
+    verdicts: {bug: "🔴"}
+`))
+	if err != nil || n.Verdicts["core"]["impact"] != "R" || n.Verdicts["core"]["noise"] != "🟢" || n.Verdicts["tickets"]["bug"] != "🔴" {
+		t.Fatalf("verdict symbols: %+v, %v", n, err)
+	}
+	if _, ok := n.Verdicts["core"]["recovered"]; ok {
+		t.Errorf("a text verdict symbol was kept: %+v", n.Verdicts)
+	}
 	for name, tc := range map[string]struct{ yaml, want string }{
 		"text":      {"notifications:\n  symbols:\n    x: \"abcde\"\n", "is not one symbol"},
 		"three":     {"notifications:\n  symbols:\n    x: \"日本\"\n", "is not one symbol"},

@@ -106,6 +106,20 @@ func TestDaemonPrepareNotNow(t *testing.T) {
 	}
 }
 
+// TestDaemonPrepareAskedDraft: a draft is prepared when someone asked for
+// its review (docs/asks.md).
+func TestDaemonPrepareAskedDraft(t *testing.T) {
+	f := newDaemonFixture(t, daemonAnswer)
+	f.pr.Draft = true
+	job := f.job()
+	job.Asked = true
+	p := f.d.Prepare(context.Background(), job)
+	if p.Status != scheduler.CanRun {
+		t.Fatalf("Prepare of an asked draft = %+v, want can run", p)
+	}
+	f.d.Close(p)
+}
+
 // seed records pull request #42 of acme/api, pushed two hours ago, and
 // returns a scheduler with the fixture's daemon on the journal.
 func (f *daemonFixture) seed(t *testing.T, j *journal.Journal) (*scheduler.Scheduler, queue.Rules) {

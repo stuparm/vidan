@@ -91,6 +91,18 @@ type Changes struct {
 	misses map[string]int
 }
 
+// PresentKeys returns the keys of the items that are there: those not gone,
+// which counts one missed fewer than MissesToGone times in a row.
+func (s *State) PresentKeys() map[string]bool {
+	out := map[string]bool{}
+	for key, k := range s.items {
+		if k.present {
+			out[key] = true
+		}
+	}
+	return out
+}
+
 // Changes compares a complete answer with s. An item that is new, or back
 // after it was gone, is seen; one with another version is changed (nothing
 // else counts: a new title, labels, tags or data under the same version write

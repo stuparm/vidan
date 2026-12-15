@@ -535,6 +535,9 @@ func TestNotify(t *testing.T) {
 		items[0].URL != "https://chat.example.com/archives/D1/p1" {
 		t.Fatalf("after the first answer: %+v", items)
 	}
+	if items[0].Verdict != "impact" {
+		t.Errorf("the answered line lacks its verdict: %+v", items[0])
+	}
 	first := items[0].ID
 	run("j2", "impact")
 	if items := open(jr); len(items) != 1 || items[0].ID != first {
@@ -568,6 +571,28 @@ func TestNotify(t *testing.T) {
 	}
 	if failed != 1 {
 		t.Errorf("%d failed lines, want 1", failed)
+	}
+	// A verdict listed in notify adds its own line, one per group while it is
+	// open, besides the answered line.
+	vr, vj := jobRunner(t, jobCLI(t, answer("impact"), sent))
+	vp := pipe
+	vp.Notify = []string{NotifyAnswered, "impact"}
+	for _, id := range []string{"v1", "v2"} {
+		j := testJob()
+		j.ID, j.Pipeline = id, vp
+		if _, err := vr.Run(ctx, j, 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kinds := map[string]int{}
+	for _, it := range open(vj) {
+		kinds[it.Kind]++
+		if it.Verdict != "impact" {
+			t.Errorf("%s lacks its verdict: %+v", it.Kind, it)
+		}
+	}
+	if kinds["core.answered"] != 1 || kinds["core.impact"] != 1 || len(kinds) != 2 {
+		t.Errorf("verdict lines: %v", kinds)
 	}
 	// On-demand: none.
 	r2, jr2 := jobRunner(t, jobCLI(t, answer("impact"), sent))

@@ -73,7 +73,9 @@ unless:
 review, a review request to anyone, reopened, a review dismissed. Comments,
 reviews and base changes are not activity.
 
-**Order:** the pull request idle the longest first.
+An [ask](asks.md) makes a pull request wait whatever these say, for one review.
+
+**Order:** asked pull requests first, the oldest ask first; then the pull request idle the longest first.
 
 ## When a review ends the wait
 

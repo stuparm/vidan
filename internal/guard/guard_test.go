@@ -342,3 +342,30 @@ func TestMain_(t *testing.T) {
 		t.Errorf("an unlogged pass = %d %q, want a deny", code, out)
 	}
 }
+
+// TestDecideWriteToolExtraArgument: a write tool that can also edit (an id
+// names the record to change) or reply (a parent) gets neither: an argument
+// without a rule is refused, so the pinned call is the only one possible.
+func TestDecideWriteToolExtraArgument(t *testing.T) {
+	const tool = "mcp__tracker__comment"
+	issue, body := "T-7", "the answer"
+	p := Policy{WriteTool: tool, MCP: map[string]Args{tool: {
+		"issueId": {Value: &issue, Required: true}, "body": {Value: &body, Required: true}}}}
+	call := func(in string) Decision {
+		return Decide(p, Input{ToolName: tool, ToolInput: json.RawMessage(in)})
+	}
+	if d := call(`{"issueId":"T-7","body":"the answer"}`); !d.Allow {
+		t.Fatalf("the pinned call: %+v", d)
+	}
+	for name, in := range map[string]string{
+		"edit another":  `{"issueId":"T-7","body":"the answer","id":"c-1"}`,
+		"reply":         `{"issueId":"T-7","body":"the answer","parentId":"c-1"}`,
+		"other ticket":  `{"issueId":"T-8","body":"the answer"}`,
+		"other text":    `{"issueId":"T-7","body":"something else"}`,
+		"missing issue": `{"body":"the answer"}`,
+	} {
+		if d := call(in); d.Allow {
+			t.Errorf("%s: allowed", name)
+		}
+	}
+}

@@ -58,6 +58,10 @@ type RunDecision struct {
 	ReviewInterval string    `json:"review_interval"` // a Go duration
 	IntervalStart  time.Time `json:"interval_start"`
 	RunsBefore     int       `json:"runs_before"` // runs already started in this interval
+
+	// Asked is when the open ask that made the pull request wait was
+	// accepted (it skips the quiet period); zero for none.
+	Asked time.Time `json:"asked,omitzero"`
 }
 
 // RunReview is what a one-shot review reviews, and with what.

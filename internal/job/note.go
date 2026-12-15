@@ -107,7 +107,7 @@ func (r *Runner) RunNote(ctx context.Context, j Job, n int) (Outcome, error) {
 	}
 	n++
 	r.progress("job %s: posting the %s note", j.ID, j.Kind)
-	dstage, del, err := Deliver(ctx, r.Env, d, j.Pipeline, sets.deliver, text, ref)
+	dstage, del, err := Deliver(ctx, r.Env, d, j.Pipeline, sets.deliver, text, TargetOf(j, ref))
 	out.CostUSD += dstage.Session.TotalCostUSD
 	out.Delivered = del
 	if err != nil {

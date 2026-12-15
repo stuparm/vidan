@@ -139,6 +139,7 @@ var PipelineTypes = []Type{
 	TypeItemSeen, TypeItemChanged, TypeItemGone,
 	TypeJobQueued, TypeJobSkipped, TypeJobStarted, TypeJobFinished,
 	TypeStageFinished, TypeDeliveryStarted, TypeDeliveryFinished, TypeFixPushed, TypeFixStarted, TypeFixFinished,
+	TypeAskReceived,
 }
 
 // ReviewLaneSkips are the event types the review lane's readers (the
@@ -166,6 +167,7 @@ const (
 
 // Stages of a job.
 const (
+	StageClaim       = "claim" // the write that makes the item the user's own, before the investigation
 	StageInvestigate = "investigate"
 	StageFind        = "find" // a note's search for the item's own message, in thread mode
 	StageDeliver     = "deliver"

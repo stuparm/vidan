@@ -222,6 +222,7 @@ move, enter opens a notification, o opens its link, d clears it, q goes back
 	return watch.Run(ctx, watch.Options{
 		Journal:    j,
 		Symbols:    watch.Symbols(notifications.Symbols),
+		Verdicts:   watch.Verdicts(notifications.Verdicts),
 		Producer:   inbox.User(login()),
 		In:         os.Stdin,
 		Out:        os.Stdout,

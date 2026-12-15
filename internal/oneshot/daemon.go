@@ -65,7 +65,7 @@ func (d *Daemon) Prepare(ctx context.Context, job scheduler.Job) scheduler.Prepa
 		return notNow(fmt.Errorf("reading the pull request: %w", err))
 	case pr.State != "open":
 		return notNow(fmt.Errorf("the pull request is %s", pr.State))
-	case pr.Draft:
+	case pr.Draft && !job.Asked:
 		return notNow(errors.New("the pull request is a draft"))
 	case pr.Head.SHA != job.Head:
 		return notNow(fmt.Errorf("the head moved to %s", pr.Head.SHA))

@@ -48,6 +48,19 @@ type Job struct {
 	// Of is the triage a repeat note refers to; Reason why a skip note's
 	// items are out of scope.
 	Of, Reason string
+	// Taken says, for a pipeline that claims its items, why the item is no
+	// longer the job's to answer (someone else holds it, it is gone), or
+	// "" while it is; asked before the job runs and before each write. nil
+	// (on demand): never taken.
+	Taken func() string
+}
+
+// taken is j.Taken's answer, "" without one.
+func (j Job) taken() string {
+	if j.Taken == nil {
+		return ""
+	}
+	return j.Taken()
 }
 
 // Window returns the job's incident window as of now, as its pipeline's
@@ -255,6 +268,9 @@ func Investigate(ctx context.Context, env Env, d *Dir, j Job, set skillset.Set, 
 	res, runErr := session.Run(ctx, spec)
 	stage.Session = res
 	out, err := parseInvestigation(res.Result, runErr, verdicts)
+	if out != nil {
+		out.redact(j.Pipeline)
+	}
 	stage.setOutcome(err)
 	result := struct {
 		Status        string         `json:"status"`
@@ -294,6 +310,17 @@ func parseInvestigation(res claude.Result, runErr error, verdicts []string) (*In
 		return nil, session.WithKind(event.ErrorSchema, fmt.Errorf("the summary is empty"))
 	}
 	return &out, nil
+}
+
+// redact applies the pipeline's redact expressions to the investigation's
+// prose once, as it is parsed: the report, result.json, the job's title,
+// the inbox line, knowledge, the overview and the fix lane all read it from
+// here. Ref, Verdict and Confidence are checked values and are left alone.
+// The session's own log (events.jsonl) stays as the CLI wrote it.
+func (inv *Investigation) redact(p config.Pipeline) {
+	for _, s := range []*string{&inv.Summary, &inv.Findings, &inv.Signature, &inv.RootCause, &inv.FixReason, &inv.Playbook} {
+		*s = Redact(p, *s)
+	}
 }
 
 // setOutcome sets the stage's status from its error.

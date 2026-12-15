@@ -21,6 +21,7 @@ import (
 type Options struct {
 	Journal  *journal.Journal
 	Symbols  Symbols
+	Verdicts Verdicts       // the pipelines' verdict symbols
 	Producer inbox.Producer // who clears notifications
 	In, Out  *os.File       // the terminal
 	// Poll is how often the journal is checked for new events.
@@ -181,7 +182,7 @@ func Run(ctx context.Context, o Options) error {
 	clock := time.NewTicker(5 * time.Second) // ages and flash messages
 	defer clock.Stop()
 
-	m := &Model{Width: width, Height: height, Symbols: o.Symbols, Now: o.Now(), Selected: 0}
+	m := &Model{Width: width, Height: height, Symbols: o.Symbols, Verdicts: o.Verdicts, Now: o.Now(), Selected: 0}
 	if o.Warning != "" {
 		m.Flash, m.FlashUntil = o.Warning, m.Now.Add(10*time.Second)
 	}
